@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="mmBag" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f8cff"/>
+      <stop offset="1" stop-color="#2f6add"/>
+    </linearGradient>
+  </defs>
+  <!-- handle -->
+  <path d="M13 12 V9.5 a5 5 0 0 1 10 0 V12" fill="none" stroke="#2f6add" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- bag body -->
+  <path d="M8 12 H28 L26.5 28 a2 2 0 0 1 -2 1.8 H11.5 a2 2 0 0 1 -2 -1.8 Z" fill="url(#mmBag)"/>
+  <!-- search lens cutout: transparent center shows background -->
+  <mask id="mmCut">
+    <rect x="0" y="0" width="36" height="36" fill="white"/>
+    <circle cx="18" cy="20" r="4.2" fill="black"/>
+  </mask>
+  <g mask="url(#mmCut)">
+    <path d="M8 12 H28 L26.5 28 a2 2 0 0 1 -2 1.8 H11.5 a2 2 0 0 1 -2 -1.8 Z" fill="url(#mmBag)"/>
+  </g>
+  <!-- magnifier ring -->
+  <circle cx="18" cy="20" r="4.2" fill="none" stroke="#ffffff" stroke-width="1.8"/>
+  <path d="M21.3 23.3 L24 26" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

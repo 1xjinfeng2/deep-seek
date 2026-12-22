@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <rect width="640" height="300" rx="18" fill="#f5f7fb"/>
+  <rect x="40" y="40" width="560" height="220" rx="14" fill="#ffffff" stroke="#dce3f0" stroke-width="2"/>
+  <!-- title bar -->
+  <circle cx="68" cy="68" r="6" fill="#4f8cff"/>
+  <rect x="86" y="62" width="150" height="12" rx="6" fill="#9fb6d9"/>
+  <!-- search field -->
+  <rect x="68" y="98" width="504" height="40" rx="10" fill="#eef3fc" stroke="#cddbf3" stroke-width="2"/>
+  <circle cx="94" cy="118" r="7" fill="none" stroke="#4f8cff" stroke-width="2.5"/>
+  <path d="M99 123 l7 7" stroke="#4f8cff" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="114" y="112" width="180" height="12" rx="6" fill="#8aa3c9"/>
+  <!-- result rows -->
+  <rect x="68" y="156" width="504" height="34" rx="8" fill="#f7faff" stroke="#e3ebf7" stroke-width="1.5"/>
+  <rect x="84" y="168" width="120" height="10" rx="5" fill="#4f8cff"/>
+  <rect x="220" y="168" width="300" height="10" rx="5" fill="#c3d0e4"/>
+  <rect x="68" y="198" width="504" height="34" rx="8" fill="#f7faff" stroke="#e3ebf7" stroke-width="1.5"/>
+  <rect x="84" y="210" width="96" height="10" rx="5" fill="#4f8cff"/>
+  <rect x="196" y="210" width="260" height="10" rx="5" fill="#c3d0e4"/>
+  <!-- spark -->
+  <path d="M556 60 l4 10 10 4 -10 4 -4 10 -4 -10 -10 -4 10 -4 Z" fill="#ffb648"/>
+</svg>

@@ -1,0 +1,31 @@
+# 第三方插件参照物备份（2.4MB，仿制参照用，不进发布/仓库）
+_ref_marketpro_client.js
+
+# 运行期缓存 / 生成数据（由服务器脚本生成，非源码）
+deploy-server/catalog.json
+deploy-server/translations.json
+deploy-server/translations_extra.json
+deploy-server/pending_translate.json
+deploy-server/missing_now.json
+deploy-server/__pycache__/
+**/__pycache__/
+*.pyc
+
+# 一次性运维脚本（内嵌旧版 py，误执行会回退修复；已废弃，统一用 deploy-bundle.sh）
+deploy-server/DEPLOY_ONCLICK.sh
+deploy-server/DEPLOY_TRANSLATE.sh
+deploy-server/FIX_TRANSLATE.sh
+deploy-server/FIX_TRANSLATE_V2.sh
+deploy-server/MERGE_*.sh
+deploy-server/UPDATE_SERVER.sh
+deploy-server/UPDATE_SERVER_SCRIPTS.sh
+deploy-server/UPDATE_SERVER_SCRIPTS_SAFE.sh
+
+# 构建前备份 / 旧缓存 / 构建报告（非源码）
+lib/client.prebuild.js
+lib/i18n-cache.js
+tools/build-report.txt
+
+# 通用
+node_modules/
+.DS_Store

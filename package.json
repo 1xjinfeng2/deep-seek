@@ -1,0 +1,43 @@
+{
+  "name": "dsh-my-market",
+  "version": "0.2.0",
+  "private": false,
+  "type": "module",
+  "description": "A publishable DeepSeek Harness plugin marketplace: agent tools plus a web panel for discovering, inspecting, installing and updating DSH plugins.",
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "plugin-market", "marketplace"],
+  "license": "MIT",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
+    }
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "DISCUSSION.md",
+    "CHANGELOG.md",
+    "deploy-server/*.py",
+    "deploy-server/DEPLOY.md",
+    "deploy-server/deploy-bundle.sh"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
+  }
+}
