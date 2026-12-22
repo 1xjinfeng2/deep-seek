@@ -2224,9 +2224,15 @@ window.__ModuleLoader__.load({
             name: 'sidebar.panellist', id: 'dsh-my-market', order: 40,
             label: () => isEn() ? 'Plugin market' : '插件市场',
           }, guard(MarketIcon, 'sidebar')))
-          const offMain = ctx.slots.inject('main', () => ctx.slots.register({
-            name: 'main', key: 'dsh-my-market',
-          }, guard(MarketPage, 'main')))
+          const offMain = ctx.slots.inject('main', () => {
+            // Mirror dsh-market-pro: registering the main slot alone leaves
+            // data-plugin empty / data-slot-error="main" (blank panel). The host
+            // must actively select this plugin's panel for the slot to render.
+            try { ctx.layout?.selectPanel?.('dsh-my-market') } catch (_) {}
+            return ctx.slots.register({
+              name: 'main', key: 'dsh-my-market',
+            }, guard(MarketPage, 'main'))
+          })
           let offAccess
           if (ctx.remoteAccess && typeof ctx.remoteAccess.whenAccess === 'function') {
             offAccess = ctx.remoteAccess.whenAccess('pluginManager/listBundles', function* () {
