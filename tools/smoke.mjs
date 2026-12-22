@@ -9,17 +9,17 @@ import vm from 'node:vm'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const code = fs.readFileSync(path.join(root, 'lib/client.js'), 'utf8')
 
-// --- minimal React runtime (function components + hooks) ---
+// --- React runtime mirroring DSH's REAL builtins exactly ---
+// DSH exposes ONLY createElement / useState / useEffect. It does NOT provide
+// useRef / useMemo / useCallback / Fragment as React members. Keeping this stub
+// minimal on purpose: if the client calls any of those, the smoke test fails
+// the same way the real host does (which is what caused a black screen once).
 const states = []
 let hookIdx = 0
 const React = {
-  createElement: (type, props, ...kids) => ({ $$t: typeof type === 'function' ? (type.name || 'anon') : String(type), props: props || {}, kids }),
+  createElement: (type, props, ...kids) => ({ $$t: typeof type === 'function' ? (type.name || 'anon') : String(type), $$tn: typeof type === 'function' ? type : null, props: props || {}, kids }),
   useState: (init) => { const i = hookIdx++; if (!(i in states)) states[i] = typeof init === 'function' ? init() : init; const set = v => { states[i] = typeof v === 'function' ? v(states[i]) : v }; return [states[i], set] },
-  useRef: (init) => { const i = hookIdx++; if (!(i in states)) states[i] = { current: init }; return states[i] },
   useEffect: () => {},
-  useMemo: (fn) => fn(),
-  useCallback: (fn) => fn,
-  Fragment: 'Fragment',
 }
 function requireShim(name) {
   if (name === 'react') return React
@@ -103,17 +103,37 @@ if (factory) {
       try {
         const dispose = apply(ctx)
         console.log('APPLY: ok (dispose=' + typeof dispose + ')')
-        // Render every registered slot component once to catch first-paint crashes.
+        // Render every registered slot component AND recurse into function
+        // children, so hooks used inside nested views (HomeView/DiscoverView/
+        // InstalledView) are exercised — that's where useRef actually lives.
         hookIdx = 0
+        let rendered = 0
+        const seen = new Set()
+        function renderNode(type, props, depth) {
+          if (typeof type !== 'function' || depth > 6 || seen.has(type)) return
+          seen.add(type)
+          const el = type(props || {})
+          rendered++
+          const walk = (k) => {
+            if (!k) return
+            if (Array.isArray(k)) { k.forEach(walk); return }
+            if (typeof k === 'object' && k.$$t !== undefined) {
+              renderNode(k.$$tn, k.props, depth + 1)
+              if (k.kids) k.kids.forEach(walk)
+            }
+          }
+          if (el && el.kids) el.kids.forEach(walk)
+        }
         for (const r of registered) {
           try {
-            const el = r.comp({})
-            console.log('  RENDER ' + (r.name || 'slot') + ': ok -> ' + (el?.$$t || typeof el))
+            renderNode(r.comp, {}, 0)
+            console.log('  RENDER ' + (r.name || 'slot') + ': ok')
           } catch (e) {
             console.log('  RENDER ' + (r.name || 'slot') + ' FAILED: ' + e.stack)
             failed.push('render(' + (r.name || 'slot') + '): ' + e.message)
           }
         }
+        console.log('  nested components rendered: ' + rendered)
         if (typeof dispose === 'function') dispose()
         console.log('DISPOSE: ok')
         if (failed.length) { console.log('SMOKE FAILED: ' + failed.length + ' issue(s)'); process.exitCode = 1 }

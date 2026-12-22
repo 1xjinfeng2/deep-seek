@@ -9,7 +9,13 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useRef, useEffect } = React
+    const { useState, useEffect } = React
+    // DSH's精简 React runtime only exposes createElement/useState/useEffect — no
+    // useRef. Implement an equivalent ref via useState's one-time initializer:
+    // the box object is stable across renders, mutating .current never re-renders.
+    const useRef = (typeof React.useRef === 'function')
+      ? React.useRef
+      : (initial) => { const [box] = useState(() => ({ current: initial })); return box }
 
     // Shared host face. Populated in apply(ctx); components read it from the
     // factory closure (slot register options are NOT passed as component props).
