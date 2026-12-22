@@ -2225,12 +2225,13 @@ window.__ModuleLoader__.load({
             label: () => isEn() ? 'Plugin market' : '插件市场',
           }, guard(MarketIcon, 'sidebar')))
           const offMain = ctx.slots.inject('main', () => {
-            // Mirror dsh-market-pro: registering the main slot alone leaves
-            // data-plugin empty / data-slot-error="main" (blank panel). The host
-            // must actively select this plugin's panel for the slot to render.
+            // Mirror dsh-market-pro: the main slot registration must carry an
+            // `inject` option (its props provider). Without it the host marks
+            // the slot data-slot-error="main" and renders a blank panel.
             try { ctx.layout?.selectPanel?.('dsh-my-market') } catch (_) {}
             return ctx.slots.register({
               name: 'main', key: 'dsh-my-market',
+              inject: () => ({}),
             }, guard(MarketPage, 'main'))
           })
           let offAccess
