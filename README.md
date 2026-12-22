@@ -110,4 +110,8 @@ dsh-my-market/
 └── README.md
 ```
 
+## 源码与反馈
+
+仓库：<https://github.com/1xjinfeng2/deep-seek> · 问题反馈：<https://github.com/1xjinfeng2/deep-seek/issues>
+
 许可证：MIT。版本与构建信息见 [CHANGELOG.md](CHANGELOG.md)。

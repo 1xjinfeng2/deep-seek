@@ -6,6 +6,14 @@
   "description": "A publishable DeepSeek Harness plugin marketplace: agent tools plus a web panel for discovering, inspecting, installing and updating DSH plugins.",
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "plugin-market", "marketplace"],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/1xjinfeng2/deep-seek.git"
+  },
+  "homepage": "https://github.com/1xjinfeng2/deep-seek#readme",
+  "bugs": {
+    "url": "https://github.com/1xjinfeng2/deep-seek/issues"
+  },
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
