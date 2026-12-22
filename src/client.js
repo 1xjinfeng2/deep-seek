@@ -9,7 +9,13 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect } = React
+    const { useState } = React
+    // Wrap useEffect so a throwing effect can't bubble to the Host error boundary
+    // (which would blank the whole main slot as data-slot-error). Log for diagnosis.
+    const useEffect = (fn, deps) => React.useEffect(() => {
+      try { return fn() }
+      catch (e) { console.error('dsh-my-market effect error:', (e && e.stack) || String(e)) }
+    }, deps)
     // DSH's精简 React runtime only exposes createElement/useState/useEffect — no
     // useRef. Implement an equivalent ref via useState's one-time initializer:
     // the box object is stable across renders, mutating .current never re-renders.
