@@ -216,4 +216,4 @@ dsh-my-market/
 
 仓库：<https://github.com/1xjinfeng2/deep-seek> · 问题反馈：<https://github.com/1xjinfeng2/deep-seek/issues>
 
-许可证：MIT。版本与构建信息见 [CHANGELOG.md](CHANGELOG.md)。
+许可证：[MIT](LICENSE)。欢迎社区贡献，见 [CONTRIBUTING.md](CONTRIBUTING.md)；版本与构建信息见 [CHANGELOG.md](CHANGELOG.md)。

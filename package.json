@@ -43,6 +43,8 @@
     "icon.svg",
     "docs",
     "README.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
     "DISCUSSION.md",
     "CHANGELOG.md",
     "deploy-server/*.py",
