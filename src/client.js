@@ -1324,7 +1324,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       })
     }
     function looksEnglish(s) {
-      return typeof s === 'string' && /[A-Za-z]{3}/.test(s) && !/[\u4e00-\u9fff]/.test(s)
+      if (typeof s !== 'string' || !/[A-Za-z]{3}/.test(s)) return false
+      const zh = (s.match(/[\u4e00-\u9fff]/g) || []).length
+      if (!zh) return true
+      const en = (s.match(/[A-Za-z]/g) || []).length
+      const words = (s.match(/\b[A-Za-z]{3,}\b/g) || []).length
+      return en > zh * 2 && words >= 4
     }
     async function translateText(s) {
       if (!looksEnglish(s)) return s

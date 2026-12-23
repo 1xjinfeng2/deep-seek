@@ -298,7 +298,14 @@ function classifyError(ex) {
 
 // looksEnglish: used to decide whether to translate / whether a translation succeeded.
 function looksEnglish(s) {
-  return typeof s === 'string' && /[A-Za-z]{3}/.test(s) && !/[\u4e00-\u9fff]/.test(s)
+  if (typeof s !== 'string' || !/[A-Za-z]{3}/.test(s)) return false
+  const zh = (s.match(/[\u4e00-\u9fff]/g) || []).length
+  if (!zh) return true
+  // English-dominant bilingual descriptions (e.g. "Visual plugin market ... · DSH 可视化插件市场")
+  // still need translation — the leading English is what the user sees first.
+  const en = (s.match(/[A-Za-z]/g) || []).length
+  const words = (s.match(/\b[A-Za-z]{3,}\b/g) || []).length
+  return en > zh * 2 && words >= 4
 }
 
 // DSH-ecosystem filter for npm search results.
