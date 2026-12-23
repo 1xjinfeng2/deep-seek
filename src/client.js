@@ -46,6 +46,98 @@ window.__ModuleLoader__.load({
     function getCatalogBase() {
       try { return (localStorage.getItem(SERVER_KEY) || '').trim() } catch { return '' }
     }
+    // Built-in curated fallback (same names as registry/verified.json). Basis is
+    // maintainer/community curation, NOT an official DSH certification.
+    const BUILTIN_VERIFIED = [
+      'dsh-better-sidebar', 'dsh-context', 'dsh-live-compact', 'dsh-mem0',
+      'dsh-my-market', 'dsh-playwright-browser', 'dsh-plugin-langfuse',
+      'dsh-session-recall', 'dsh-undo-savepoint', 'dsh-union-search', 'meow-memory',
+    ]
+    // Evaluate the source label at runtime instead of freezing factory-load locale.
+    function builtinVerifiedSource() {
+      return isEn() ? 'Community / maintainer curated list' : '社区/维护者精选清单'
+    }
+    function freshVerifiedIndex() {
+      return new Map(BUILTIN_VERIFIED.map(n => [n, builtinVerifiedSource()]))
+    }
+    let catalogVerifiedNames = new Map()  // provenance derived from the active catalog only
+    let indexVerifiedNames = new Map()    // provenance derived from active third-party indexes only
+    let verifiedIndex = freshVerifiedIndex()
+    // Always derive a NEW index from built-in + currently effective sources.
+    // In-place mutation made catalog/index switches and resets ineffective.
+    function rebuildVerifiedIndex() {
+      const out = freshVerifiedIndex()
+      for (const m of [catalogVerifiedNames, indexVerifiedNames]) {
+        for (const [n, src] of m) if (src) out.set(n, src)
+      }
+      verifiedIndex = out
+    }
+    function resetVerifiedIndex() {
+      catalogVerifiedNames = new Map()
+      indexVerifiedNames = new Map()
+      rebuildVerifiedIndex()
+    }
+    // Merge catalog/index provenance into card objects without overriding an
+    // explicit provenance already present on the item.
+    function decorateVerified(list) {
+      return (list || []).map(p => {
+        if (!p || !p.name) return p
+        const info = verifiedInfoOf(p)
+        if (info.verified) return p
+        const known = verifiedIndex.get(p.name)
+        return known ? { ...p, verified: true, verifiedBy: known } : p
+      })
+    }
+    function verifiedTipText(info, t) {
+      const src = info && info.source ? info.source : ''
+      if (!src) return t.auditOnlyTip || t.unverifiedTip || ''
+      // Callback replacement so `$&`/`$'` in source names are never interpreted.
+      return typeof t.verifiedTip === 'function'
+        ? t.verifiedTip(src)
+        : String(t.verifiedTip || '').replace('{source}', () => src)
+    }
+    function normalizeCatalog(j) {
+      if (!j || typeof j !== 'object') return null
+      const v = validateCatalog(j)
+      if (!v.featured.length && !v.categories.length) return null
+      if (v.problems.length) { try { console.warn('[dsh-my-market] catalog schema:', v.problems.join(', ')) } catch {} }
+      const names = verifiedNamesOf(j)
+      catalogVerifiedNames = names
+      rebuildVerifiedIndex()
+      // Backfill critical category fields from the built-in taxonomy by key.
+      const byKey = Object.fromEntries(CATEGORIES.map(c => [c.key, c]))
+      const categories = v.categories.map(c => {
+        const local = byKey[c.key] || {}
+        return {
+          ...c,
+          zh: typeof c.zh === 'string' && c.zh ? c.zh : (local.zh || c.key),
+          en: typeof c.en === 'string' && c.en ? c.en : (local.en || c.key),
+          q: typeof c.q === 'string' && c.q ? c.q : (local.q || ''),
+          items: decorateVerified(Array.isArray(c.items) ? c.items.filter(p => p && typeof p === 'object' && typeof p.name === 'string' && p.name) : []),
+        }
+      })
+      // Merge catalog.registry / catalog.verified object entries as supplements.
+      const featured = v.featured.slice()
+      const seen = new Set(featured.map(p => p && p.name))
+      for (const field of ['registry', 'verified']) {
+        const arr = Array.isArray(j[field]) ? j[field] : []
+        for (const x of arr) {
+          if (!x || typeof x !== 'object') continue
+          const n = x.name || x.packageName
+          if (!n || seen.has(n)) continue
+          seen.add(n)
+          const src = names.get(n) || ''
+          featured.push({
+            name: n, version: x.version || '', description: x.description || '',
+            verified: Boolean(src),
+            verifiedBy: src,
+            audit: x.audit || '',
+          })
+        }
+      }
+      return { ...j, featured: decorateVerified(featured), categories, verifiedNames: names,
+        stale: Boolean(j && j.stale) }
+    }
     let catalogCache = null   // { featured, categories, updatedAt, stale? } | null
     let catalogGen = 0        // generation guard: ignore out-of-order loads
     let catalogInFlight = null // dedupe concurrent loads only (never blocks TTL refresh)
@@ -55,6 +147,7 @@ window.__ModuleLoader__.load({
     const CATALOG_TTL = 30 * 60 * 1000  // 30 min: a cached catalog is fresh enough
     function resetCatalog() {
       catalogCache = null; catalogInFlight = null; catalogGen++
+      resetVerifiedIndex()
       // A server/index change invalidates every derived cache; leaving them for
       // up to 30 min would let old data override the new source.
       try { for (const k of Object.keys(TR_CACHE)) delete TR_CACHE[k] } catch {}
@@ -81,7 +174,7 @@ window.__ModuleLoader__.load({
       // NOTE: never reuse a finished load here — that made the 30-min TTL a no-op
       // (an expired cache was returned forever until settings changed).
       if (!force && catalogInFlight && catalogInFlight.base === base) return catalogInFlight.promise
-      if (!base) return Promise.resolve(null)
+      if (!base) { catalogVerifiedNames = new Map(); rebuildVerifiedIndex(); return Promise.resolve(null) }
       const gen = ++catalogGen
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
       const timer = ctl ? setTimeout(() => ctl.abort(), 3000) : null
@@ -93,28 +186,14 @@ window.__ModuleLoader__.load({
           if (gen !== catalogGen) return catalogCache  // superseded by a newer load
           // Schema-check: a malformed catalog must not silently disable features
           // (e.g. missing `q` collapsed all Discover categories into one query).
-          const v = validateCatalog(j)
-          if (v.featured.length || v.categories.length) {
-            if (v.problems.length) { try { console.warn('[dsh-my-market] catalog schema:', v.problems.join(', ')) } catch {} }
-            // Backfill critical category fields from the built-in taxonomy by key.
-            // Without this, a missing `q` makes every category run the same global
-            // search (Discover collapses) and empty zh/en render blank titles.
-            const byKey = Object.fromEntries(CATEGORIES.map(c => [c.key, c]))
-            const categories = v.categories.map(c => {
-              const local = byKey[c.key] || {}
-              return {
-                ...c,
-                zh: typeof c.zh === 'string' && c.zh ? c.zh : (local.zh || c.key),
-                en: typeof c.en === 'string' && c.en ? c.en : (local.en || c.key),
-                q: typeof c.q === 'string' && c.q ? c.q : (local.q || ''),
-                items: Array.isArray(c.items) ? c.items.filter(p => p && typeof p === 'object' && typeof p.name === 'string' && p.name) : [],
-              }
-            })
+          const norm = normalizeCatalog(j)
+          if (norm) {
             // Respect the server's stale flag: partial refreshes reuse old
             // sections and must not be presented as fully fresh data.
-            catalogCache = { ...j, featured: v.featured, categories, stale: Boolean(j && j.stale) }
+            catalogCache = norm
             return catalogCache
           }
+          catalogVerifiedNames = new Map(); rebuildVerifiedIndex()
           return catalogCache
         })
         .catch(() => {
@@ -152,7 +231,10 @@ window.__ModuleLoader__.load({
     }
     let indexCache = null, indexCacheAt = 0, indexGen = 0, indexInFlight = null
     const INDEX_TTL = 30 * 60 * 1000
-    function resetIndexes() { indexCache = null; indexCacheAt = 0; indexGen++; indexInFlight = null }
+    function resetIndexes() {
+      indexCache = null; indexCacheAt = 0; indexGen++; indexInFlight = null
+      indexVerifiedNames = new Map(); rebuildVerifiedIndex()
+    }
     function normalizeIndexItem(x) {
       if (!x || typeof x !== 'object') return null
       const name = x.packageName || x.name || x.fullName || ''
@@ -162,6 +244,7 @@ window.__ModuleLoader__.load({
       const install = target?.install || x.install || ''
       const owner = x.owner || String(x.fullName || '').split('/')[0]
       const repoUrl = safeUrl(x.url) || (owner ? `https://github.com/${owner}/${x.name || ''}` : '')
+      const vi = verifiedInfoOf(x)
       return {
         name, version: x.version || '',
         description: String(x.description || x.descriptionEn || '').slice(0, 300),
@@ -174,6 +257,9 @@ window.__ModuleLoader__.load({
         avatar: safeUrl(x.icon) || safeUrl(x.avatar) || (owner ? `https://github.com/${owner}.png?size=80` : ''),
         install, dshEngine: target?.dshEngine || '',
         source: 'index',
+        verified: vi.verified || undefined,
+        verifiedBy: vi.source,
+        audit: vi.audit || x.audit || '',
       }
     }
     function loadExtraIndexes(force) {
@@ -199,8 +285,13 @@ window.__ModuleLoader__.load({
         const merged = []
         const seen = new Set()
         for (const g of groups) for (const p of g) { if (!seen.has(p.name)) { seen.add(p.name); merged.push(p) } }
-        if (gen === indexGen) { indexCache = merged; indexCacheAt = Date.now() }
-        return merged
+        const decorated = decorateVerified(merged)
+        if (gen === indexGen) {
+          indexVerifiedNames = verifiedNamesFromItems(merged)
+          rebuildVerifiedIndex()
+          indexCache = decorated; indexCacheAt = Date.now()
+        }
+        return decorated
       }).finally(() => { if (indexInFlight && indexInFlight.gen === gen) indexInFlight = null })
       indexInFlight = { gen, key, promise }
       return promise
@@ -274,6 +365,47 @@ window.__ModuleLoader__.load({
         sources: '数据源', addSource: '添加索引源', sourceHint: '可选：添加第三方插件索引（每行一个 URL），与 npm 结果合并。留空则只用默认源。',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: '索引源已保存', sourcesTip: '第三方索引需支持跨域(CORS)，不可达时自动跳过。',
         staleCached: '（缓存，服务器暂不可达）', dshOnly: '仅 DSH', unverified: '已应用但未能复核版本',
+        // #1 verified & audit basis
+        verifiedBadge: '✓ 已验证',
+        verifiedTip: source => `验证来源：${source}（社区/维护者登记依据，非 DSH 官方认证；仅表示有可核对的登记记录）`,
+        unverifiedBadge: '未验证',
+        unverifiedTip: '暂无可核对的验证来源或审核依据，非 DSH 官方认证',
+        auditOnlyBadge: '未验证（仅审计信息）',
+        auditOnlyTip: '仅有审核说明，缺少可核对的验证来源，非 DSH 官方认证',
+        filterVerifiedTip: '仅显示有明确可核对验证来源的插件',
+        auditTitle: '验证与审核依据',
+        auditNone: '暂无审核说明；请自行核对来源、许可证与兼容性。',
+        // #5 purposes & #7 combined filters
+        purposeFilter: '用途标签（多选）', purposeClear: '清空筛选',
+        purposeBadge: '主用途',
+        filterVerified: '仅已验证', lifecycleFilter: '维护状态',
+        lifecycleAll: '全部状态', lifecycleActive: '活跃', lifecycleAging: '长期未更新',
+        lifecycleStale: '维护停滞', lifecycleUnknown: '无法判定',
+        lifecycleTip: '依据发布/更新时间判定：>180 天标「长期未更新」，>365 天标「维护停滞」；无可靠时间则标「无法判定」，不代表插件不可用。',
+        // #6 multi-dimensional sort
+        sortStars: 'Stars', sortCompat: 'DSH 兼容度',
+        sortStarsNone: '当前数据源没有 Stars 字段，Stars 排序无数据，已按周下载量回退。',
+        sortCompatTip: '按元数据中声明的 DSH 版本要求与生态相关性排序；无声明项靠后，不代表不兼容，也不保证已验证兼容。',
+        // #8 personal rating (local only)
+        myRating: '个人评分',
+        myRatingTip: '个人评分 · 仅存本机，不代表社区评分',
+        myRatingClear: '清除评分',
+        // #14 version pin & rollback
+        pinTitle: '版本固定与回滚',
+        pinHint: '安装时可填具体版本号以固定版本；改版已自动快照，可在官方插件管理器用 dsh-undo-savepoint 回退。',
+        pinCopy: '复制指定版本安装命令',
+        pinCopied: '已复制', pinCopyFailed: '复制失败，请手动选择命令',
+        rollbackHint: '回退上一版本前请先在 npm 版本列表核对真实版本号，再以 name@version 指定安装；git 源没有可核验的提交号，需手动更新。',
+        gitUpdateHint: 'git 源：不伪造提交号或一键更新，请在官方插件管理器手动更新/切换版本。',
+        // #15 ops history & diagnostics
+        opsHistory: '操作历史',
+        opsNone: '本浏览器暂无安装/更新/卸载/启停记录。',
+        opsActions: { install: '安装', update: '更新', remove: '卸载', enable: '启用',
+          disable: '停用', checkUpdates: '检查更新', cancelInstall: '取消安装' },
+        opsExport: '导出诊断报告',
+        opsExportOk: '诊断报告已复制到剪贴板（已尽量脱敏敏感信息）',
+        opsExportFailed: '复制失败，请手动选择下方报告文本',
+        opsReport: '诊断报告',
       },
       en: {
         tabDiscover: 'Discover', home: 'Home', discover: 'Discover', installed: 'Installed',
@@ -328,6 +460,47 @@ window.__ModuleLoader__.load({
         sources: 'Data sources', addSource: 'Add index', sourceHint: 'Optional: add third-party plugin indexes (one URL per line), merged with npm results. Empty = default sources only.',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: 'Indexes saved', sourcesTip: 'Third-party indexes need CORS; unreachable ones are skipped.',
         staleCached: ' (cached, server unreachable)', dshOnly: 'DSH only', unverified: 'Applied but version could not be verified',
+        // #1 verified & audit basis
+        verifiedBadge: '✓ Verified',
+        verifiedTip: source => `Verified by ${source} (community / maintainer registry basis, not an official DSH certification; only indicates a checkable registration record)`,
+        unverifiedBadge: 'Unverified',
+        unverifiedTip: 'No checkable verification source or audit note; not an official DSH certification',
+        auditOnlyBadge: 'Unverified (audit note only)',
+        auditOnlyTip: 'Only an audit note is available, with no checkable verification source; not an official DSH certification',
+        filterVerifiedTip: 'Only show plugins with a checkable verification source',
+        auditTitle: 'Verification & audit basis',
+        auditNone: 'No audit note available; check source, license and compatibility yourself.',
+        // #5 purposes & #7 combined filters
+        purposeFilter: 'Purpose tags (multi-select)', purposeClear: 'Clear filters',
+        purposeBadge: 'Primary purpose',
+        filterVerified: 'Verified only', lifecycleFilter: 'Maintenance',
+        lifecycleAll: 'All states', lifecycleActive: 'Active', lifecycleAging: 'Long unchanged',
+        lifecycleStale: 'Stale', lifecycleUnknown: 'Unknown',
+        lifecycleTip: 'Based on publish/update time: >180 days = long unchanged, >365 days = stale; missing date = unknown. Not a claim that the plugin is broken.',
+        // #6 multi-dimensional sort
+        sortStars: 'Stars', sortCompat: 'DSH compatibility',
+        sortStarsNone: 'No Stars data in the current sources; falling back to weekly downloads.',
+        sortCompatTip: 'Sorted by declared DSH engine requirement and ecosystem signal; undeclared items rank lower, not marked incompatible or verified.',
+        // #8 personal rating (local only)
+        myRating: 'Personal rating',
+        myRatingTip: 'Personal rating · stored locally only, not a community rating',
+        myRatingClear: 'Clear rating',
+        // #14 version pin & rollback
+        pinTitle: 'Version pinning & rollback',
+        pinHint: 'Enter an exact version during install to pin it; profile changes are snapshotted and can be rolled back with dsh-undo-savepoint in the official manager.',
+        pinCopy: 'Copy pinned install command',
+        pinCopied: 'Copied', pinCopyFailed: 'Copy failed, select the command manually',
+        rollbackHint: 'Check the real previous version in the npm version list before rolling back via name@version; git sources have no verifiable commit ID and must be updated manually.',
+        gitUpdateHint: 'Git source: no fabricated commit ID or one-click update; update/switch version manually in the official Plugins manager.',
+        // #15 ops history & diagnostics
+        opsHistory: 'Operation history',
+        opsNone: 'No install/update/remove/enable-disable records in this browser.',
+        opsActions: { install: 'Install', update: 'Update', remove: 'Remove', enable: 'Enable',
+          disable: 'Disable', checkUpdates: 'Check updates', cancelInstall: 'Cancel install' },
+        opsExport: 'Export diagnostic report',
+        opsExportOk: 'Diagnostic report copied (sensitive information redacted where possible)',
+        opsExportFailed: 'Copy failed, select the report below manually',
+        opsReport: 'Diagnostic report',
       },
     }
 
@@ -372,7 +545,7 @@ window.__ModuleLoader__.load({
       const map = isEn()
         ? { quota: 'Rate limit / daily quota reached. Try again later.', compat: 'Version incompatible — update DSH or the plugin.', permission: 'Permission denied. Check your access in the Plugins page.', restart: 'Needs a DSH restart to take effect.', network: 'Network error — check your connection and retry.', conflict: 'Conflicting state (already installed / not removable).', cancelled: 'Cancelled.', unknown: 'Something went wrong.' }
         : { quota: '配额已用完或请求过于频繁，请稍后再试。', compat: '版本不兼容——请升级 DSH 或该插件。', permission: '权限不足，请在插件管理器中检查授权。', restart: '需要重启 DSH 后生效。', network: '网络异常，请检查连接后重试。', conflict: '状态冲突（已安装 / 不可移除等）。', cancelled: '已取消。', unknown: '出错了，请重试。' }
-      return `${map[cat] || map.unknown}${raw && raw !== map[cat] ? `（${raw.slice(0, 90)}）` : ''}`
+      return `${map[cat] || map.unknown}${raw && raw !== map[cat] ? `（${redactSensitive(raw.slice(0, 90))}）` : ''}`
     }
     function isEn() {
       try {
@@ -568,6 +741,20 @@ window.__ModuleLoader__.load({
 .dsmd-readme .imgcap{font-size:11px;color:var(--dsw-alias-label-secondary);font-style:italic}
 .dsmd-readme a{color:var(--dsw-alias-brand-primary)}
 .dsmd-readme code{font-size:11.5px;background:var(--dsw-alias-bg-layer-2);padding:1px 4px;border-radius:4px;word-break:break-all}
+/* Low-key text pills (no special borders / color bars) shared by verified,
+   lifecycle, purpose and personal-rating indicators. */
+.dsmm-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;line-height:17px;border:0;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);white-space:nowrap}
+button.dsmm-pill{cursor:pointer;font:inherit;font-size:11px;line-height:17px}
+button.dsmm-pill:hover{color:var(--dsw-alias-label-primary)}
+button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14));color:var(--dsw-alias-brand-primary);font-weight:600}
+.dsmm-filter-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.dsmm-filter-label{font-size:11.5px;color:var(--dsw-alias-label-tertiary);margin-right:2px}
+.dsmm-hit{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.18));color:var(--dsw-alias-label-primary);border-radius:3px;padding:0 1px}
+.dsmm-rate-btn{border:0;background:transparent;cursor:pointer;padding:0 2px;font-size:15px;line-height:1;color:var(--dsw-alias-label-tertiary)}
+.dsmm-rate-btn.on{color:#f5a623}
+.dsmm-fold{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;margin:14px 0}
+.dsmm-fold summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dsmm-fold pre{max-height:220px;overflow:auto;font-size:11px;background:var(--dsw-alias-bg-layer-2);padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
 `
     function fmt(n) { return typeof n === 'number' ? n.toLocaleString() : '—' }
     // Version label from build info (injected at build time), never hardcoded.
@@ -646,6 +833,114 @@ window.__ModuleLoader__.load({
       }, [])
       return v
     }
+    // #8 local personal rating — never aggregated into a community score.
+    const RATING_PREFIX = 'dsh-my-market:rating:'
+    const RATING_EVENT = 'dsh-my-market:rating-changed'
+    function getRating(name) {
+      try {
+        const v = Number(localStorage.getItem(RATING_PREFIX + name))
+        return Number.isInteger(v) && v >= 1 && v <= 5 ? v : 0
+      } catch { return 0 }
+    }
+    function setRating(name, stars) {
+      try {
+        if (stars <= 0) localStorage.removeItem(RATING_PREFIX + name)
+        else localStorage.setItem(RATING_PREFIX + name, String(stars))
+        try { window.dispatchEvent(new CustomEvent(RATING_EVENT, { detail: name })) } catch {}
+      } catch {}
+    }
+    function useRatings() {
+      const [v, force] = useState(0)
+      useEffect(() => {
+        const onStorage = e => { if (e.key && e.key.indexOf(RATING_PREFIX) === 0) force(n => n + 1) }
+        const onLocal = () => force(n => n + 1)
+        try { window.addEventListener('storage', onStorage); window.addEventListener(RATING_EVENT, onLocal) } catch {}
+        return () => { try { window.removeEventListener('storage', onStorage); window.removeEventListener(RATING_EVENT, onLocal) } catch {} }
+      }, [])
+      return v
+    }
+    // #15 local operation log (last 50 entries) + diagnostic report (no secrets).
+    const OPS_KEY = 'dsh-my-market:ops'
+    const OPS_EVENT = 'dsh-my-market:ops-changed'
+    function readOps() {
+      try { const a = JSON.parse(localStorage.getItem(OPS_KEY) || '[]'); return Array.isArray(a) ? a : [] } catch { return [] }
+    }
+    function logOp(action, name, application, ok, error) {
+      try {
+        const entry = {
+          time: new Date().toISOString(), action: redactSensitive(action),
+          name: redactSensitive(name),
+          application: redactSensitive(application), ok: !!ok,
+          error: error ? redactSensitive(String(error).slice(0, 300)) : '',
+        }
+        localStorage.setItem(OPS_KEY, JSON.stringify(readOps().concat(entry).slice(-50)))
+        try { window.dispatchEvent(new CustomEvent(OPS_EVENT, { detail: entry })) } catch {}
+      } catch {}
+    }
+    function useOps() {
+      const [v, force] = useState(0)
+      useEffect(() => {
+        const onStorage = e => { if (e.key === OPS_KEY) force(n => n + 1) }
+        const onLocal = () => force(n => n + 1)
+        try { window.addEventListener('storage', onStorage); window.addEventListener(OPS_EVENT, onLocal) } catch {}
+        return () => { try { window.removeEventListener('storage', onStorage); window.removeEventListener(OPS_EVENT, onLocal) } catch {} }
+      }, [])
+      return v
+    }
+    function diagnosticReport() {
+      const b = (typeof __BUILD_INFO__ !== 'undefined') ? __BUILD_INFO__ : {}
+      return {
+        generatedAt: new Date().toISOString(),
+        plugin: 'dsh-my-market',
+        version: b.version || '?', build: b.build || '', commit: b.commit || '',
+        serverConfigured: !!getCatalogBase(),
+        indexSourcesCount: getSources().length,
+        catalogStale: !!(catalogCache && catalogCache.stale),
+        catalogUpdatedAt: (catalogCache && catalogCache.updatedAt) || '',
+        // Redact on export too, so older pre-fix log entries cannot leak secrets.
+        ops: readOps().map(o => ({
+          time: o.time, action: redactSensitive(o.action), name: redactSensitive(o.name),
+          application: redactSensitive(o.application), ok: !!o.ok,
+          error: redactSensitive(o.error),
+        })),
+      }
+    }
+    function copyText(text, onDone) {
+      try {
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(() => onDone(true), () => onDone(false))
+          return
+        }
+      } catch {}
+      onDone(false)
+    }
+    // Safe search highlight: split text into parts and render <mark> nodes.
+    function HighlightText({ text, terms }) {
+      const parts = searchParts(text, terms)
+      return h('span', null, parts.map((seg, i) => seg.hit
+        ? h('mark', { className: 'dsmm-hit', key: i }, seg.text)
+        : seg.text))
+    }
+    // Low-key status pills shared by cards and detail view.
+    function LifecyclePill({ p, t }) {
+      const lc = lifecycleOf(p.pushedAt, p.updated)
+      if (lc !== 'stale' && lc !== 'aging') return null
+      return h('span', { className: 'dsmm-pill', title: t.lifecycleTip },
+        lc === 'stale' ? t.lifecycleStale : t.lifecycleAging)
+    }
+    function SortBar({ sort, setSort, t, items }) {
+      const opts = [['hot', 'sortHot'], ['active', 'sortActive'], ['stars', 'sortStars'],
+        ['updated', 'sortUpdated'], ['compat', 'sortCompat'], ['name', 'sortName']]
+      const noStars = sort === 'stars' && !(items || []).some(p => p && numOr0(p.stars) > 0)
+      return h('div', null,
+        h('div', { className: 'dsmm-sort' },
+          h('span', { className: 'dsmm-hint', style: { margin: 0 } }, t.sortBy + ':'),
+          opts.map(([k, label]) => h('button', { key: k, className: 'dsmm-sort-btn' + (sort === k ? ' on' : ''),
+            title: k === 'compat' ? t.sortCompatTip : k === 'stars' ? t.sortStars : undefined,
+            'aria-pressed': sort === k ? 'true' : 'false',
+            onClick: () => setSort(k) }, t[label]))),
+        noStars && h('p', { className: 'dsmm-hint', style: { margin: '6px 0 0' }, role: 'status' }, t.sortStarsNone))
+    }
     const DAY = 86400000
     function heatScore(p, now) {
       const dl = Math.max(0, Number(p.weekly) || 0)
@@ -661,15 +956,23 @@ window.__ModuleLoader__.load({
     function sortItems(list, by) {
       const a = list.slice()
       if (by === 'name') return a.sort((x, y) => (x.name || '').localeCompare(y.name || ''))
-      if (by === 'updated') return a.sort((x, y) => String(y.updated || y.date || '').localeCompare(String(x.updated || x.date || '')))
+      if (by === 'updated') return a.sort((x, y) => String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || '')))
+      if (by === 'stars') return a.sort((x, y) => (numOr0(y.stars) - numOr0(x.stars))
+        || (numOr0(y.weekly) - numOr0(x.weekly))
+        || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
+        || (x.name || '').localeCompare(y.name || ''))
+      if (by === 'compat') return a.sort((x, y) => (compatScore(y) - compatScore(x))
+        || (numOr0(y.weekly) - numOr0(x.weekly))
+        || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
+        || (x.name || '').localeCompare(y.name || ''))
       if (by === 'active') {
         const now = Date.now()
         return a.sort((x, y) => (heatScore(y, now) - heatScore(x, now))
-          || ((y.weekly || 0) - (x.weekly || 0))
-          || String(y.updated || y.date || '').localeCompare(String(x.updated || x.date || ''))
+          || (numOr0(y.weekly) - numOr0(x.weekly))
+          || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
           || (x.name || '').localeCompare(y.name || ''))
       }
-      return a.sort((x, y) => (y.weekly || 0) - (x.weekly || 0))
+      return a.sort((x, y) => numOr0(y.weekly) - numOr0(x.weekly))
     }
     function EmptyState({ icon, title, sub, action }) {
       return h('div', { className: 'dsmm-empty' },
@@ -1164,10 +1467,16 @@ window.__ModuleLoader__.load({
         '+ ' + t.install)
     }
 
-    function PluginCard({ p, t, onDetail, onInstall, hot, source, installed }) {
+    function PluginCard({ p, t, onDetail, onInstall, hot, source, installed, highlight }) {
       const favVersion = useFavorites()  // re-renders on any favorite change
       void favVersion                    // keep the subscription meaningful
+      useRatings()                       // re-renders on any local rating change
       const fav = isFavorite(p.name)     // derive from localStorage on every render
+      const myRate = getRating(p.name)
+      const vi = verifiedInfoOf(p)
+      const pk = primaryPurposeOf(p)
+      const terms = Array.isArray(highlight) ? highlight : []
+      const titleText = p.category || p.name
       const [desc, setDesc] = useState(p.description || '')
       useEffect(() => {
         const original = p.description || ''
@@ -1184,7 +1493,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsmm-feat-head' },
           h(PackageLogo, { name: p.name, avatar: p.avatar }),
           h('div', { className: 'dsmm-feat-ident' },
-            h('span', { className: 'dsmm-feat-name', title: p.name }, p.category || p.name),
+            h('span', { className: 'dsmm-feat-name', title: p.name },
+              terms.length ? h(HighlightText, { text: titleText, terms }) : titleText),
             h('span', { className: 'dsmm-pkgname', title: p.name }, p.name)),
           h('button', { className: 'dsmm-star' + (fav ? ' on' : ''), title: fav ? t.unfavorite : t.favorite,
             onClick: () => toggleFavorite(p.name) }, fav ? '★' : '☆')),
@@ -1192,10 +1502,18 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsmm-feat-meta' },
           hot && h('span', { className: 'dsmm-tag biz' }, '🔥 ' + t.hot),
           h('span', { className: 'dsmm-badge' }, p.category || (isEn() ? 'Plugin' : '插件')),
+          pk && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, purposeLabel(pk, isEn())),
+          vi.verified
+            ? h('span', { className: 'dsmm-pill', title: verifiedTipText(vi, t) }, t.verifiedBadge)
+            : vi.audit && h('span', { className: 'dsmm-pill', title: t.auditOnlyTip }, t.auditOnlyBadge),
+          h(LifecyclePill, { p, t }),
+          myRate > 0 && h('span', { className: 'dsmm-pill', title: t.myRatingTip }, '★ ' + myRate + '/5'),
           h('span', { className: 'dsmm-dl' }, '↓ ' + fmt(p.weekly) + ' ' + t.weeklyShort),
           source && h('span', { className: 'dsmm-src' }, source)),
         // description (2-line clamp, focusable tooltip only when actually clipped)
-        desc && h(ClampText, { text: desc, className: 'dsmm-feat-desc', lines: 2 }),
+        desc && (terms.length
+          ? h('p', { className: 'dsmm-feat-desc' }, h(HighlightText, { text: desc, terms }))
+          : h(ClampText, { text: desc, className: 'dsmm-feat-desc', lines: 2 })),
         // foot: detail + repo + install
         h('div', { className: 'dsmm-feat-foot' },
           h('button', { className: 'dsmm-link', type: 'button', style: { border: 0, background: 'transparent', padding: 0, font: 'inherit' },
@@ -1242,12 +1560,21 @@ window.__ModuleLoader__.load({
     }
 
     function DetailView({ detail, detailLoading, t, onBack, onInstall, installed }) {
+      useRatings()  // subscribe to local rating changes
+      const [copied, setCopied] = useState('')
       if (detailLoading) return h('div', { className: 'dsmm-empty' }, t.searching + '…')
       if (!detail) return null
       if (detail.error) return h('div', { className: 'dsmm-detail' },
         h('div', { className: 'dsmm-actions' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
         h('div', { className: 'dsmm-err' }, detail.error))
       const coverSrc = detail.cover || ''
+      const vi = verifiedInfoOf(detail)
+      const pk = primaryPurposeOf(detail)
+      const myRate = getRating(detail.name)
+      const pinCmd = `dsh plugin install ${detail.name}@${detail.version || '<version>'}`
+      // Only an installed bundle's `update === 'git'` proves a git source;
+      // npm repository.url (git+https://...) is metadata, not an install spec.
+      const isGit = detail.update === 'git'
       return h('div', { className: 'dsmm-detail-page' },
         h('div', { className: 'dsmm-actions' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
         // Cover banner — gradient derived from the package name so each plugin feels distinct
@@ -1263,6 +1590,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsmd-head-main' },
             h('h2', { className: 'dsmd-name' }, detail.name, h('span', { className: 'dsmm-ver' }, '@' + detail.version)),
             h('p', { className: 'dsmd-sub' }, h(AutoText, { text: detail.ghDesc || detail.description || '' })),
+            h('div', { className: 'dsmd-tags' },
+              pk && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, purposeLabel(pk, isEn())),
+              vi.verified
+                ? h('span', { className: 'dsmm-pill', title: verifiedTipText(vi, t) }, t.verifiedBadge)
+                : vi.audit
+                  ? h('span', { className: 'dsmm-pill', title: t.auditOnlyTip }, t.auditOnlyBadge)
+                  : h('span', { className: 'dsmm-pill', title: t.unverifiedTip }, t.unverifiedBadge),
+              h(LifecyclePill, { p: detail, t }),
+              myRate > 0 && h('span', { className: 'dsmm-pill', title: t.myRatingTip }, '★ ' + myRate + '/5')),
             detail.keywords && detail.keywords.length
               ? h('div', { className: 'dsmd-tags' }, Array.from(new Set(detail.keywords)).map(k => h('span', { className: 'dsmd-tag', key: k }, h(AutoText, { text: k }))))
               : null),
@@ -1277,6 +1613,41 @@ window.__ModuleLoader__.load({
             h('span', null, h('a', { className: 'dsmm-link', href: safeUrl(detail.homepage), target: '_blank', rel: 'noreferrer' }, safeUrl(detail.homepage).replace(/^https?:\/\//, '').slice(0, 32) + ' ↗'))),
           h('div', { className: 'dsmd-fact' }, h('b', null, 'npm'),
             h('span', null, h('a', { className: 'dsmm-link', href: `https://www.npmjs.com/package/${detail.name}`, target: '_blank', rel: 'noreferrer' }, t.open)))),
+        // #1 verification basis / audit note (honest "未验证" when absent)
+        h('div', { className: 'dsmm-detail' },
+          h('h3', { className: 'dsmd-section-title' }, t.auditTitle),
+          h('p', { className: 'dsmm-hint', style: { margin: '6px 0' } },
+            vi.verified ? `${t.verifiedBadge} — ${verifiedTipText(vi, t)}`
+              : vi.audit ? `${t.auditOnlyBadge} — ${t.auditOnlyTip}`
+              : `${t.unverifiedBadge} — ${t.unverifiedTip}`),
+          vi.audit
+            ? h('p', { className: 'dsmm-hint', style: { margin: 0 } }, h(AutoText, { text: vi.audit }))
+            : h('p', { className: 'dsmm-hint', style: { margin: 0 } }, t.auditNone)),
+        // #8 personal rating: local-only, never aggregated as a community score
+        h('div', null,
+          h('h3', { className: 'dsmd-section-title' }, t.myRating),
+          h('p', { className: 'dsmm-hint', style: { margin: '4px 0' } }, t.myRatingTip),
+          h('div', { className: 'dsmm-actions', style: { marginBottom: 0 } },
+            [1, 2, 3, 4, 5].map(n => h('button', { key: n, type: 'button',
+              className: 'dsmm-rate-btn' + (myRate >= n ? ' on' : ''),
+              title: `${n}/5 · ${t.myRatingTip}`,
+              'aria-label': `${t.myRating} ${n}/5`,
+              'aria-pressed': myRate === n ? 'true' : 'false',
+              onClick: () => setRating(detail.name, n) }, '★')),
+            myRate > 0 && h('button', { className: 'dsmm-link', type: 'button', style: { border: 0, background: 'transparent', padding: 0, font: 'inherit' },
+              onClick: () => setRating(detail.name, 0) }, t.myRatingClear))),
+        // #14 version pin & rollback guidance
+        h('div', null,
+          h('h3', { className: 'dsmd-section-title' }, t.pinTitle),
+          h('p', { className: 'dsmm-hint', style: { margin: '4px 0' } }, t.pinHint),
+          h('div', { className: 'dsmm-actions', style: { marginBottom: 0 } },
+            h('code', { className: 'dsmm-kv', style: { flex: '1 1 240px', margin: 0 } }, pinCmd),
+            h('button', { className: 'dsmm-btn secondary', onClick: () => copyText(pinCmd, ok => setCopied(ok ? 'ok' : 'fail')) }, t.pinCopy),
+            copied && h('span', { className: 'dsmm-hint', style: { margin: 0 }, role: 'status' },
+              copied === 'ok' ? t.pinCopied : t.pinCopyFailed)),
+          h('p', { className: 'dsmm-hint', style: { margin: '6px 0 0' } }, t.rollbackHint),
+          isGit && h('p', { className: 'dsmm-hint', style: { margin: '6px 0 0' } }, t.gitUpdateHint),
+          copied === 'fail' && h('pre', { className: 'dsmm-fold', style: { cursor: 'auto' } }, pinCmd)),
         // README
         h('div', null,
           h('h3', { className: 'dsmd-section-title' }, t.detailTitle || 'README'),
@@ -1303,14 +1674,14 @@ window.__ModuleLoader__.load({
         // Instant offline / weak-network fallback: paint cached items first,
         // then refresh in the background. Cache is never treated as authoritative.
         const cached = readCache(LS, 'home', 30 * 60 * 1000)
-        if (cached && cached.length) { setItems(cached); setStatus('done') }
+        if (cached && cached.length) { setItems(decorateVerified(cached)); setStatus('done') }
         else setStatus('loading')
         Promise.all([loadCatalog(), loadExtraIndexes()]).then(([cat, extra]) => {
           if (!alive) return
           const mergeExtra = (base) => {
             const seen = new Set(base.map(p => p.name))
             for (const p of extra) if (!seen.has(p.name)) { base.push(p); seen.add(p.name) }
-            return base
+            return decorateVerified(base)
           }
           if (cat && cat.featured.length) {
             const list = mergeExtra(cat.featured.filter(p => p && p.name).slice())
@@ -1325,7 +1696,7 @@ window.__ModuleLoader__.load({
             })
         })
           .catch(ex => { if (alive) { setErr(String(ex?.message ?? ex)); if (!cached) setStatus('error'); else setStatus('done') } })
-        return () => { alive = false; ++loadGenRef.current }
+        return () => { alive = false }
       }, [reloadKey])
       const max = Math.max(1, ...items.map(p => p.weekly))
       const favs = favOnly ? items.filter(p => isFavorite(p.name)) : items
@@ -1342,11 +1713,7 @@ window.__ModuleLoader__.load({
             h('button', { className: 'dsmm-sort-btn' + (favOnly ? ' on' : ''), 'aria-pressed': favOnly ? 'true' : 'false', onClick: () => setFavOnly(v => !v) }, '★ ' + t.favorites))),
         h('p', { className: 'dsmm-home-sub' }, t.homeSub),
         updated && h('p', { className: 'dsmm-updated' }, t.updatedAt + ': ' + updated),
-        status !== 'error' && h('div', { className: 'dsmm-sort' },
-          h('span', { className: 'dsmm-hint', style: { margin: 0 } }, t.sortBy + ':'),
-          ['hot', 'active', 'name', 'updated'].map(k =>
-            h('button', { key: k, className: 'dsmm-sort-btn' + (sort === k ? ' on' : ''), onClick: () => setSort(k) },
-              t[k === 'hot' ? 'sortHot' : k === 'active' ? 'sortActive' : k === 'name' ? 'sortName' : 'sortUpdated']))),
+        status !== 'error' && h(SortBar, { sort, setSort, t, items: shown }),
         status === 'loading' ? h(StageProgress, { t })
           : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err),
               h('div', null, h('button', { className: 'dsmm-btn secondary dsmm-retry', onClick: () => setReloadKey(n => n + 1) }, t.retry)))
@@ -1371,6 +1738,9 @@ window.__ModuleLoader__.load({
       const [useCat, setUseCat] = useState(false)
       const [sort, setSort] = useState('hot')
       const [page, setPage] = useState(0)
+      const [selectedPurposes, setSelectedPurposes] = useState([])
+      const [verifiedOnly, setVerifiedOnly] = useState(false)
+      const [lifecycle, setLifecycle] = useState('all')
       const [, force] = useState(0)
       const reqRef = useRef(0)
       const cats = (catalogCache && catalogCache.categories && catalogCache.categories.length)
@@ -1383,11 +1753,11 @@ window.__ModuleLoader__.load({
         const ck = 'discover:' + (cat ? cat.key : query)
         const cached = readCache(LS, ck, 30 * 60 * 1000)
         setErr(''); setPage(0)
-        if (cached && cached.length) { setItems(cached); setStatus('done') } else setStatus('loading')
+        if (cached && cached.length) { setItems(decorateVerified(cached)); setStatus('done') } else setStatus('loading')
         try {
           // Server-curated items first, but never cap: merge a full npm query so
           // a category shows every DSH plugin we can find, not a fixed 30.
-          const seed = (cat && cat.items) ? cat.items.slice() : []
+          const seed = decorateVerified((cat && cat.items) ? cat.items.slice() : [])
           const seen = new Set(seed.map(p => p.name))
           const list = seed
           try {
@@ -1406,11 +1776,14 @@ window.__ModuleLoader__.load({
           } catch (_) {}
           if (id !== reqRef.current) return
           list.sort((a, b) => b.weekly - a.weekly)
-          setItems(list); setStatus('done'); writeCache(LS, ck, list)
+          const decorated = decorateVerified(list)
+          setItems(decorated); setStatus('done'); writeCache(LS, ck, decorated)
         } catch (ex) { if (id === reqRef.current) { setErr(String(ex?.message ?? ex)); setStatus(cached && cached.length ? 'done' : 'error') } }
       }
       function pick(cat) {
         setActive(cat); setQ('')
+        setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all')
+        setPage(0)
         setUseCat(!!(catalogCache && cat.items))
         run(`${DSH_SEARCH} ${cat.q || ''}`, cat)
       }
@@ -1431,34 +1804,65 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : c.zh),
             h('div', { className: 'dsmm-cat-card-sub' },
               c.q || (isEn() ? 'Browse all' : '点击查看全部 →'))))))
+      const terms = q.trim().split(/\s+/).filter(Boolean)
+      const filtered = filterDiscover(items, { purposes: selectedPurposes, verifiedOnly, lifecycle, terms })
+      const sorted = sortItems(filtered, sort)
       return h('div', null,
         h('div', { className: 'dsmm-result-bar dsmm-sticky-bar' },
           h('button', { className: 'dsmm-btn secondary', onClick: back }, '← ' + t.back),
           h('h2', { className: 'dsmm-page-title', style: { margin: 0 } }, isEn() ? active.en : active.zh)),
         h('form', { className: 'dsmm-bar', onSubmit: e => { e.preventDefault(); run(`${DSH_SEARCH} ${q || active.q}`) } },
-          h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh, onChange: e => setQ(e.target.value) }),
+          h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh,
+            onChange: e => { setQ(e.target.value); setPage(0) } }),
           h('button', { className: 'dsmm-btn', type: 'submit' }, t.search)),
-        h('div', { className: 'dsmm-sort' },
-          h('span', { className: 'dsmm-hint', style: { margin: 0 } }, t.sortBy + ':'),
-          ['hot', 'active', 'name', 'updated'].map(k =>
-            h('button', { key: k, className: 'dsmm-sort-btn' + (sort === k ? ' on' : ''), onClick: () => setSort(k) },
-              t[k === 'hot' ? 'sortHot' : k === 'active' ? 'sortActive' : k === 'name' ? 'sortName' : 'sortUpdated']))),
-        status === 'loading' ? h(StageProgress, { t })
-          : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
-          : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
-              sub: isEn() ? 'No DSH plugins matched. Try a broader keyword.' : '没有匹配的 DSH 插件，换个更宽泛的关键词试试。' })
-          : h('p', { className: 'dsmm-hint' }, `${items.length} ${t.catCount}` +
-              (useCat ? ' · ' + t.sourceServer : ' · ' + t.sourcePublic)),
+        h(SortBar, { sort, setSort, t, items: filtered }),
+        status !== 'loading' && items.length > 0 && (() => {
+          const hasFilters = selectedPurposes.length > 0 || verifiedOnly || lifecycle !== 'all' || terms.length > 0
+          return h('div', null,
+            h('div', { className: 'dsmm-filter-row' },
+              h('span', { className: 'dsmm-filter-label' }, t.purposeFilter + ':'),
+              PURPOSES.map(pk => h('button', { key: pk.key, type: 'button',
+                className: 'dsmm-pill' + (selectedPurposes.includes(pk.key) ? ' on' : ''),
+                'aria-pressed': selectedPurposes.includes(pk.key) ? 'true' : 'false',
+                onClick: () => { setPage(0); setSelectedPurposes(prev => prev.includes(pk.key)
+                  ? prev.filter(k => k !== pk.key) : prev.concat(pk.key)) } },
+                isEn() ? pk.en : pk.zh))),
+            h('div', { className: 'dsmm-filter-row' },
+              h('span', { className: 'dsmm-filter-label' }, t.lifecycleFilter + ':'),
+              [['all', 'lifecycleAll'], ['active', 'lifecycleActive'], ['aging', 'lifecycleAging'],
+                ['stale', 'lifecycleStale'], ['unknown', 'lifecycleUnknown']].map(([k, label]) =>
+                h('button', { key: k, type: 'button',
+                  className: 'dsmm-pill' + (lifecycle === k ? ' on' : ''),
+                  title: k === 'all' ? undefined : t.lifecycleTip,
+                  'aria-pressed': lifecycle === k ? 'true' : 'false',
+                  onClick: () => { setPage(0); setLifecycle(k) } }, t[label])),
+              h('button', { type: 'button', className: 'dsmm-pill' + (verifiedOnly ? ' on' : ''),
+                title: t.filterVerifiedTip,
+                'aria-pressed': verifiedOnly ? 'true' : 'false',
+                onClick: () => { setPage(0); setVerifiedOnly(v => !v) } }, t.filterVerified),
+              hasFilters && h('button', { type: 'button', className: 'dsmm-pill',
+                onClick: () => { setPage(0); setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all'); setQ('') } }, t.purposeClear)))
+        })(),
+        (() => {
+          return status === 'loading' ? h(StageProgress, { t })
+            : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
+            : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
+                sub: isEn() ? 'No DSH plugins matched. Try a broader keyword.' : '没有匹配的 DSH 插件，换个更宽泛的关键词试试。' })
+            : filtered.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
+                sub: isEn() ? 'No plugin matches the current filters.' : '当前筛选条件下没有插件，试试清空筛选。' })
+            : h('p', { className: 'dsmm-hint' }, `${filtered.length} / ${items.length} ${t.catCount}` +
+                (useCat ? ' · ' + t.sourceServer : ' · ' + t.sourcePublic))
+        })(),
         status !== 'loading' && (() => {
           const PAGE_SIZE = 60
-          const sorted = sortItems(items, sort)
           const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE))
           const cur = Math.min(page, pages - 1)
           return h('div', null,
             h('div', { className: 'dsmm-grid' },
               sorted.slice(cur * PAGE_SIZE, (cur + 1) * PAGE_SIZE).map(p => h(PluginCard, {
                 key: p.name, p, t, onDetail, onInstall, source: useCat ? t.sourceServer : undefined,
-            installed: isInstalled && isInstalled(p.name),
+                installed: isInstalled && isInstalled(p.name),
+                highlight: terms,
               }))),
             h(Pagination, { total: sorted.length, page: cur, pageSize: PAGE_SIZE,
               onPage: p => { setPage(p); try { document.querySelector('.dsmm-page-scroll')?.scrollTo({ top: 0, behavior: 'smooth' }) } catch {} }, t }))
@@ -1505,6 +1909,9 @@ window.__ModuleLoader__.load({
       // with a real checkUpdates pass so the badge matches the update dialog.
       const [realUpdatable, setRealUpdatable] = useState(null)   // null = not checked yet
       const loadGenRef = useRef(0)          // ignore stale listBundles responses on reload
+      useOps()                              // subscribe to local operation log changes
+      const [opsStatus, setOpsStatus] = useState('')
+      const [opsReport, setOpsReport] = useState('')
 
       async function load() {
         const gen = ++loadGenRef.current
@@ -1548,9 +1955,10 @@ window.__ModuleLoader__.load({
         try {
           const r = await face.setEnabled(b.name, !b.enabled)
           const res = unwrapChange(r)
+          logOp(b.enabled ? 'disable' : 'enable', b.name, res.application, res.ok, res.error || (res.ok ? '' : t.failed))
           if (res.ok) await load()
-          else setInlineErr(res.error || (res.application ? `application=${res.application}` : t.failed))
-        } catch (ex) { setInlineErr(errorText(ex)) }
+          else setInlineErr(redactSensitive(res.error || (res.application ? `application=${res.application}` : t.failed)))
+        } catch (ex) { logOp(b.enabled ? 'disable' : 'enable', b.name, '', false, errorText(ex)); setInlineErr(errorText(ex)) }
         finally { setBusyName('') }
       }
 
@@ -1577,7 +1985,8 @@ window.__ModuleLoader__.load({
             const res = unwrapChange(r)
             results.push({ name: n, ok: res.ok, restart: res.restart,
               reason: !res.ok ? (res.error || (res.application ? `application=${res.application}` : 'remove did not apply')) : '' })
-          } catch (ex) { results.push({ name: n, ok: false, reason: errorText(ex) }) }
+            logOp('remove', n, res.application, res.ok, res.ok ? '' : (res.error || (res.application ? `application=${res.application}` : 'remove did not apply')))
+          } catch (ex) { results.push({ name: n, ok: false, reason: errorText(ex) }); logOp('remove', n, '', false, errorText(ex)) }
         }
         setRemoveBusy(''); setRemoveResults(results)
         try { await load() } catch {}
@@ -1661,8 +2070,26 @@ window.__ModuleLoader__.load({
         removeResults && h('div', { className: 'dsmm-detail' },
           h('h3', null, t.removeDone),
           removeResults.map((r, i) => h('div', { className: 'dsmm-kv', key: i },
-            h('b', null, r.name + ':'),
-            r.skipped ? t.skipped : (r.ok ? t.removed + (r.restart ? ' (' + t.restartTip + ')' : '') : t.removeFail + ': ' + (r.reason || '')))))
+            h('b', null, redactSensitive(r.name || '') + ':'),
+            r.skipped ? t.skipped : (r.ok ? t.removed + (r.restart ? ' (' + t.restartTip + ')' : '') : t.removeFail + ': ' + redactSensitive(r.reason || ''))))),
+        h('details', { className: 'dsmm-fold' },
+          h('summary', null, t.opsHistory),
+          (() => {
+            const ops = readOps().slice(-10).reverse()
+            return ops.length === 0 ? h('p', { className: 'dsmm-hint', style: { margin: '8px 0 0' } }, t.opsNone)
+              : h('div', null, ops.map((o, i) => h('div', { className: 'dsmm-kv', key: i },
+                h('b', null, String(o.time || '').replace('T', ' ').slice(0, 19) + ' · ' + (t.opsActions[o.action] || o.action) + ':'),
+                ' ' + redactSensitive(o.name || '—') + (o.application ? ` [${redactSensitive(o.application)}]` : '') + ' · ' + (o.ok ? 'OK' : (redactSensitive(o.error) || 'FAIL')))))
+          })()),
+        h('div', { className: 'dsmm-actions', style: { marginBottom: 0 } },
+          h('button', { className: 'dsmm-btn secondary', onClick: () => {
+            const text = JSON.stringify(diagnosticReport(), null, 2)
+            setOpsReport(text)
+            copyText(text, ok => setOpsStatus(ok ? 'ok' : 'fail'))
+          } }, t.opsExport),
+          opsStatus && h('span', { className: 'dsmm-hint', style: { margin: 0 }, role: 'status' },
+            opsStatus === 'ok' ? t.opsExportOk : t.opsExportFailed)),
+        opsStatus === 'fail' && opsReport && h('pre', { className: 'dsmm-fold' }, opsReport)
         )
     }
 
@@ -1755,6 +2182,7 @@ window.__ModuleLoader__.load({
         } catch (ex) {
           // Persistent visible error (a plain toast may be missed / auto-cleared).
           setUpdateResults([{ name: 'checkUpdates', ok: false, reason: errorText(ex) }])
+          logOp('checkUpdates', '', '', false, errorText(ex))
         } finally { setUpdateBusy('') }
       }
 
@@ -1780,8 +2208,14 @@ window.__ModuleLoader__.load({
             const failed = results.filter(r => r.ok === false).length
             const remaining = plan.length - i
             setUpdateBusy(t.batchProgress.replace('{done}', done).replace('{failed}', failed).replace('{remaining}', remaining) + ` · ${p.name} (${p.from} → ${p.to})`)
-            try { results.push(await faceRef.updateOne(p)) }
-            catch (ex) { results.push({ name: p.name, from: p.from, to: p.to, ok: false, reason: errorText(ex) }) }
+            try {
+              const r = await faceRef.updateOne(p)
+              results.push(r)
+              logOp('update', p.name, r.application || '', r.ok, r.ok ? '' : (r.reason || ''))
+            } catch (ex) {
+              results.push({ name: p.name, from: p.from, to: p.to, ok: false, reason: errorText(ex) })
+              logOp('update', p.name, '', false, errorText(ex))
+            }
           }
           setUpdateBusy(''); setUpdateResults(results)
           // Refresh the installed list so versions and "updatable" flags reflect reality.
@@ -1802,7 +2236,7 @@ window.__ModuleLoader__.load({
         const ck = 'search:' + term + ':' + (searchDshOnly ? '1' : '0')
         const cached = readCache(LS, ck, 30 * 60 * 1000)
         setErr(''); setDetail(null); setSearchVisible(60)
-        if (cached && cached.length) { setItems(cached); setSearchStatus('done'); setSearching(false) }
+        if (cached && cached.length) { setItems(decorateVerified(cached)); setSearchStatus('done'); setSearching(false) }
         else { setSearching(true); setSearchStatus('loading') }
         try {
           // Fetch a wide page then filter to the DSH ecosystem (npm's size-25 page
@@ -1817,7 +2251,7 @@ window.__ModuleLoader__.load({
           } catch (_) {}
           if (searchDshOnly) list = list.filter(isDshRelated)
           list.sort((a, b) => b.weekly - a.weekly)
-          const shown = list.slice(0, 120)
+          const shown = decorateVerified(list.slice(0, 120))
           if (id !== searchReqRef.current) return
           setItems(shown); setSearchStatus('done'); writeCache(LS, ck, shown)
         } catch (ex) { if (id === searchReqRef.current) { setErr(String(ex?.message ?? ex)); setSearchStatus(cached && cached.length ? 'done' : 'error') } }
@@ -1858,12 +2292,35 @@ window.__ModuleLoader__.load({
           if (detailId !== detailReqRef.current) return
           const homepage = safeUrl(d.homepage)
           const repo = typeof d.repository === 'string' ? d.repository : (d.repository?.url || '')
+          const catItem = (catalogCache && catalogCache.featured || []).find(x => x && x.name === (d.name || name))
+          const catVi = verifiedInfoOf(catItem)
+          const verSource = catVi.source || verifiedIndex.get(d.name || name) || ''
+          const audit = catVi.audit
+          const pushedAt = (catItem && (catItem.pushedAt || catItem.updated)) || ''
           setDetail({
             name: d.name || name, version: d.version || '', description: d.description || '',
             license: d.license || '', homepage,
             node: d.engines?.node ? String(d.engines.node) : '',
             keywords: Array.isArray(d.keywords) ? d.keywords.filter(k => typeof k === 'string').slice(0, 12) : [],
             cover: '', readme: '', readmeLoading: true,
+            verified: Boolean(verSource),
+            verifiedBy: verSource,
+            audit, pushedAt, updated: pushedAt,
+            repository: repo,
+          })
+          // Git evidence comes ONLY from an installed bundle's `update` field;
+          // npm repository.url (git+https://...) is not a git install source.
+          Promise.resolve().then(async () => {
+            try {
+              const face = faceRef
+              if (!face || !face.listBundles) return
+              const ans = await face.listBundles()
+              const row = ans && ans.ok && Array.isArray(ans.value)
+                && ans.value.find(b => b.name === (d.name || name) && b.installed)
+              if (row && detailId === detailReqRef.current) {
+                setDetail(cur => cur && cur.name === (d.name || name) ? { ...cur, update: row.update || '' } : cur)
+              }
+            } catch {}
           })
           // Side loads: README (unpkg CDN), cover image + GitHub description.
           const ghRepo = (repo.match(/github\.com[\/:]([^\/]+\/[^\/]+?)(?:\.git)?\/?$/) || [])[1]
@@ -1951,17 +2408,18 @@ window.__ModuleLoader__.load({
           const r = await face.install(spec, requestId)
           // r.ok only means the Remote CALL succeeded; real outcome is application (unwrapChange).
           const res = unwrapChange(r)
+          const why = redactSensitive(res.error || (res.application ? `application=${res.application}` : ''))
+          logOp('install', name, res.application, res.ok, res.ok ? '' : why)
           if (res.ok) {
             setInstalledNames(prev => new Set(prev || []).add(name))  // mark installed instantly
             setToast({ ok: true, msg: `${t.installOk}: ${name}` + (res.restart ? ' — ' + t.restartTip : '') })
           } else {
             if (res.pendingBuilds.length) setInstallPendingBuilds({ name, builds: res.pendingBuilds, requestId })
             else {
-              const why = res.error || (res.application ? `application=${res.application}` : '')
               setToast({ ok: false, msg: `${t.installFail}: ${name}${why ? ' — ' + why.slice(0, 120) : ''} — ${t.undoTip}` })
             }
           }
-        } catch (ex) { setToast({ ok: false, msg: `${t.installFail}: ${errorText(ex)} — ${t.undoTip}` }) }
+        } catch (ex) { logOp('install', name, '', false, errorText(ex)); setToast({ ok: false, msg: `${t.installFail}: ${errorText(ex)} — ${t.undoTip}` }) }
         finally { off(); setInstallReq(null); setInstallStage(''); installInflightRef.current = false }
       }
 
@@ -1973,11 +2431,12 @@ window.__ModuleLoader__.load({
           // Only 'cancelled' is a real success; the rest must be reported honestly.
           const res = await face.cancelInstall(installReq.id)
           const status = res && (res.status || (res.value && res.value.status))
+          logOp('cancelInstall', installReq.name || '', '', status === 'cancelled', status === 'cancelled' ? '' : String(status || 'unknown'))
           if (status === 'cancelled') setToast({ ok: true, msg: t.installCanceled })
           else if (status === 'too-late') setToast({ ok: false, msg: t.cancelTooLate || '取消太晚，安装可能已经完成' })
           else if (status === 'not-running') setToast({ ok: false, msg: t.cancelNotRunning || '安装已结束，无需取消' })
           else setToast({ ok: false, msg: t.cancelFailed || '取消失败，请检查插件管理器' })
-        } catch (ex) { setToast({ ok: false, msg: (t.cancelFailed ? t.cancelFailed + ': ' : '取消失败: ') + errorText(ex) }) }
+        } catch (ex) { logOp('cancelInstall', installReq.name || '', '', false, errorText(ex)); setToast({ ok: false, msg: (t.cancelFailed ? t.cancelFailed + ': ' : '取消失败: ') + errorText(ex) }) }
       }
 
       let body
@@ -1995,7 +2454,10 @@ window.__ModuleLoader__.load({
             : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
                 sub: isEn() ? `Try turning off "${t.dshOnly}" or use a different term.` : `试试关掉「${t.dshOnly}」开关，或换个关键词。` })
             : h('div', null,
-                h('div', { className: 'dsmm-grid' }, items.slice(0, searchVisible).map(p => h(PluginCard, { key: p.name, p, t, onDetail, onInstall: installPlugin, installed: isInstalled(p.name) }))),
+                h('div', { className: 'dsmm-grid' }, items.slice(0, searchVisible).map(p => h(PluginCard, {
+                  key: p.name, p, t, onDetail, onInstall: installPlugin, installed: isInstalled(p.name),
+                  highlight: q.trim().split(/\s+/).filter(Boolean),
+                }))),
                 items.length > searchVisible && h('div', { className: 'dsmm-result-bar', style: { justifyContent: 'center', marginTop: 14 } },
                   h('button', { className: 'dsmm-btn secondary', onClick: () => setSearchVisible(v => v + 60) },
                     (isEn() ? 'Show more' : '显示更多') + ` (${items.length - searchVisible})`))))
@@ -2133,7 +2595,7 @@ window.__ModuleLoader__.load({
     // market-pro uses a class boundary; this is the safe equivalent here.
     function CrashNotice({ surface, err, t, onRetry }) {
       const [copied, setCopied] = useState('')
-      const report = `[dsh-my-market] ${surface}\n${String(err?.stack || err?.message || err || '')}\nUA: ${(() => { try { return navigator.userAgent } catch { return '' } })()}`
+      const report = redactSensitive(`[dsh-my-market] ${surface}\n${String(err?.stack || err?.message || err || '')}\nUA: ${(() => { try { return navigator.userAgent } catch { return '' } })()}`)
       function copy() {
         try {
           if (navigator.clipboard?.writeText) { navigator.clipboard.writeText(report).then(() => setCopied('ok'), () => setCopied('fail')); return }
@@ -2144,7 +2606,7 @@ window.__ModuleLoader__.load({
         h('div', { role: 'alert' },
           h('h3', null, t.crashTitle + ' (' + surface + ')'),
           h('p', null, t.crashHint),
-          h('p', null, String(err?.message || err || '')),
+          h('p', null, redactSensitive(err?.message || err || '')),
           h('div', { className: 'dsmm-actions', style: { marginTop: 8 } },
             h('button', { className: 'dsmm-btn', onClick: onRetry }, t.crashRetry),
             h('button', { className: 'dsmm-btn secondary', onClick: copy }, t.crashCopy),
@@ -2287,7 +2749,7 @@ window.__ModuleLoader__.load({
             }
             try {
               const lv = await ctx.remote.pluginManager.listVersions(b.name, {})
-              if (!lv || !lv.ok) { errors.push(`${b.name}: ${lv?.error?.message || lv?.error?.code || 'listVersions failed'}`); continue }
+              if (!lv || !lv.ok) { errors.push(`${b.name}: ${redactSensitive(lv?.error?.message || lv?.error?.code || 'listVersions failed')}`); continue }
               if (lv.value.status !== 'listed') { errors.push(`${b.name}: ${lv.value.reason || 'not listed'}`); continue }
               const list = lv.value
               // market-pro: candidates are versions newer than installed; mark blocked
@@ -2308,7 +2770,7 @@ window.__ModuleLoader__.load({
               const cand = pickRegistryUpdateCandidate(choices, false) || pickDefaultUpdateChoice(choices, false)
               if (cand) plan.push({ name: b.name, from: list.installed, to: cand.version, registry: list.registry,
                 blocked: choices.filter(c => c.blocked).length, choices: choices.length })
-            } catch (ex) { errors.push(`${b.name}: ${String(ex?.message ?? ex)}`) }
+            } catch (ex) { errors.push(`${b.name}: ${redactSensitive(ex?.message ?? ex)}`) }
           }
           // Always surface query errors — even when there are real updates — so a
           // partial check is not mistaken for a complete one (honesty over tidiness).
@@ -2326,7 +2788,7 @@ window.__ModuleLoader__.load({
             const changed = res.ok
             // Host may bury the failure reason deep; unwrapChange collects the known slots.
             let errMsg = res.error
-            if (!errMsg) { try { const d = JSON.stringify(r); errMsg = d && d.length > 6 ? d.slice(0, 240) : '' } catch {} }
+            if (!errMsg) { try { const d = JSON.stringify(r); errMsg = d && d.length > 6 ? redactSensitive(d.slice(0, 240)) : '' } catch {} }
             let verify = ''
             if (changed) {
               try {
@@ -2351,7 +2813,7 @@ window.__ModuleLoader__.load({
               restart: res.restart,
               actuallyAt: verify,
               reason }
-          } catch (ex) { return { name: p.name, ok: false, registry: p.registry, from: p.from, to: p.to, reason: String(ex?.message ?? ex) } }
+          } catch (ex) { return { name: p.name, ok: false, registry: p.registry, from: p.from, to: p.to, reason: redactSensitive(ex?.message ?? ex) } }
         },
       }
     }

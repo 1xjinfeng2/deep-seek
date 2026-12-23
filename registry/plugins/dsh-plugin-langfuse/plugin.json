@@ -1,0 +1,14 @@
+{
+  "id": "dsh-plugin-langfuse",
+  "name": "dsh-plugin-langfuse",
+  "description": "Langfuse 可观测性插件：提供 OpenTelemetry 追踪、压缩记录、反馈评分与分支谱系。",
+  "category": "productivity",
+  "purpose": "observability-tracing",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（linyp/dsh-plugin-langfuse 仓库）",
+  "repository": "https://github.com/linyp/dsh-plugin-langfuse",
+  "homepage": "https://github.com/linyp/dsh-plugin-langfuse#readme",
+  "tags": ["langfuse", "observability", "tracing", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["linyp"]
+}

@@ -11,7 +11,14 @@ Resilience:
     catalog.json (marked stale) instead of poisoning the whole file.
   * A single round is bounded by REFRESH_TIMEOUT (default 180s).
   * Mirrors are configurable via NPM_SEARCH_MIRRORS (comma-separated URLs).
+  * Before every successful write the previous catalog is rotated into
+    catalog.snapshot-<N>.json (last 3 kept); a valid snapshot can restore
+    the catalog if the current file is lost or corrupted.
+  * Upsert-only by default: existing entries and manual/community fields
+    (verified / curated / rating ...) are never deleted, unless --full.
+  * verified.json (if present) sets the `verified` boolean on every item.
 """
+import argparse
 import json
 import os
 import random
@@ -26,7 +33,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-CATALOG = ROOT / "catalog.json"
+CATALOG = Path(os.environ.get("MARKET_CATALOG", "").strip() or str(ROOT / "catalog.json"))
+VERIFIED = Path(os.environ.get("MARKET_VERIFIED", "").strip() or str(CATALOG.parent / "verified.json"))
+SNAPSHOT_KEEP = 3
+INCREMENTAL_MIN_AGE = 3600  # seconds; --incremental skips upstream fetch below this age
+MANUAL_FIELDS = ("verified", "curated", "rating", "pinned", "featured",
+                 "notes", "tags", "manual", "community")
 # Fallback mirrors: override with NPM_SEARCH_MIRRORS="url1,url2" (no code edit).
 DEFAULT_MIRRORS = [
     "https://registry.npmjs.org/-/v1/search",
@@ -54,12 +66,44 @@ _OWNER_RE = re.compile(r"github\.com[:/]([A-Za-z0-9_.-]+)(?:/|$)", re.I)
 _LAST_QUERY_AT = 0.0
 
 
+HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+
+
+def _valid_mirror(url):
+    """Accept only credential-free https:// URLs with a valid hostname and no control chars."""
+    if not url or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return (parts.scheme == "https"
+                and parts.username is None
+                and parts.password is None
+                and bool(parts.hostname)
+                and bool(HOSTNAME_RE.match(parts.hostname)))
+    except ValueError:
+        return False
+
+
 def _mirrors():
     raw = os.environ.get("NPM_SEARCH_MIRRORS", "").strip()
     if raw:
-        urls = [u.strip().rstrip("/") for u in raw.split(",") if u.strip()]
+        urls = []
+        for part in raw.split(","):
+            u = part.strip().rstrip("/")
+            if not u:
+                continue
+            if not _valid_mirror(u):
+                # Do not echo the URL: it may contain credentials or control chars.
+                print("invalid NPM_SEARCH_MIRRORS entry (https:// without credentials required, skipped)",
+                      file=sys.stderr)
+                continue
+            urls.append(u)
         if urls:
             return urls
+        print("NPM_SEARCH_MIRRORS has no valid https mirror; using defaults", file=sys.stderr)
     return DEFAULT_MIRRORS
 
 
@@ -209,23 +253,48 @@ def pack(o, category=""):
     }
 
 
-def _load_baseline():
-    """Read the previous catalog.json as the fallback baseline."""
+def _iso_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso(s):
+    if not isinstance(s, str) or not s.strip():
+        return None
+    text = s.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     try:
-        obj = json.loads(CATALOG.read_text("utf-8"))
-        return obj if isinstance(obj, dict) else {}
-    except Exception as ex:
-        print("no usable baseline catalog:", ex, file=sys.stderr)
-        return {}
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
-def _atomically_write(catalog):
-    fd, tmpname = tempfile.mkstemp(prefix="catalog-", suffix=".tmp", dir=str(ROOT))
+def _snapshot_paths():
+    """Return [(N, path)] sorted newest first for catalog.snapshot-<N>.json."""
+    prefix = CATALOG.stem + ".snapshot-"
+    pat = re.compile(r"^" + re.escape(prefix) + r"(\d+)\.json$")
+    out = []
+    if not CATALOG.parent.is_dir():
+        return out
+    for p in CATALOG.parent.glob(prefix + "*.json"):
+        m = pat.match(p.name)
+        if m:
+            out.append((int(m.group(1)), p))
+    out.sort(key=lambda t: t[0], reverse=True)
+    return out
+
+
+def _write_bytes_atomic(path, text):
+    """Write UTF-8 text via fsync + atomic replace (no partial catalog files)."""
+    fd, tmpname = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=str(path.parent))
     try:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 fd = -1  # fd ownership transferred to the file object
-                json.dump(catalog, f, ensure_ascii=False, separators=(",", ":"))
+                f.write(text)
                 f.flush()
                 os.fsync(f.fileno())
         except Exception:
@@ -233,15 +302,224 @@ def _atomically_write(catalog):
                 os.close(fd)
             raise
         os.chmod(tmpname, 0o644)  # readable by a service running as another user
-        Path(tmpname).replace(CATALOG)
+        Path(tmpname).replace(path)
     finally:
         if os.path.exists(tmpname):
             os.unlink(tmpname)
 
 
-def main():
+def _atomically_write(catalog):
+    _write_bytes_atomic(CATALOG, json.dumps(catalog, ensure_ascii=False, separators=(",", ":")))
+
+
+def _rotate_snapshot():
+    """Copy current catalog to catalog.snapshot-<N>.json and keep the last 3."""
+    snaps = _snapshot_paths()
+    try:
+        text = CATALOG.read_text("utf-8")
+        json.loads(text)  # never snapshot a corrupt catalog
+    except FileNotFoundError:
+        return None
+    except Exception as ex:
+        print("skip snapshot of unreadable catalog:", ex, file=sys.stderr)
+        return None
+    n = (snaps[0][0] if snaps else 0) + 1
+    target = CATALOG.parent / ("%s.snapshot-%d.json" % (CATALOG.stem, n))
+    _write_bytes_atomic(target, text)
+    snaps = _snapshot_paths()
+    for _, old in snaps[SNAPSHOT_KEEP:]:
+        try:
+            old.unlink()
+        except OSError as ex:
+            print("snapshot prune failed:", ex, file=sys.stderr)
+    return target
+
+
+def _load_baseline():
+    """Read previous catalog.json, falling back to the newest valid snapshot.
+
+    Returns (catalog_dict, source_label).
+    """
+    candidates = [(CATALOG, "catalog.json")] + [
+        (p, "snapshot:%s" % p.name) for _, p in _snapshot_paths()
+    ]
+    for path, label in candidates:
+        try:
+            obj = json.loads(path.read_text("utf-8"))
+            if isinstance(obj, dict):
+                return obj, label
+        except FileNotFoundError:
+            continue
+        except Exception as ex:
+            print("no usable %s:" % label, ex, file=sys.stderr)
+    return {}, None
+
+
+def _last_push_time(baseline):
+    """Return (UTC datetime, source) of the most recent pushed_at / snapshot."""
+    candidates = []
+    dt = _parse_iso(baseline.get("pushed_at") or baseline.get("updatedAt"))
+    if dt:
+        candidates.append((dt, "catalog.json"))
+    for _, p in _snapshot_paths():
+        try:
+            obj = json.loads(p.read_text("utf-8"))
+            dt = (_parse_iso(obj.get("pushed_at") or obj.get("updatedAt"))
+                  if isinstance(obj, dict) else None)
+            if dt is None:
+                dt = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+            candidates.append((dt, p.name))
+        except Exception:
+            continue
+    if candidates:
+        return max(candidates, key=lambda t: t[0])
+    try:
+        return datetime.fromtimestamp(CATALOG.stat().st_mtime, timezone.utc), "catalog.json mtime"
+    except OSError:
+        return None, None
+
+
+def _load_verified():
+    """Read verified.json into a lowercase name set, or None when absent/corrupt/empty.
+
+    None means "no usable whitelist": callers must keep existing item.verified
+    values instead of resetting them to False.
+    """
+    try:
+        raw = VERIFIED.read_text("utf-8")
+    except FileNotFoundError:
+        return None
+    except Exception as ex:
+        print("verified.json unreadable (ignored):", ex, file=sys.stderr)
+        return None
+    try:
+        obj = json.loads(raw)
+    except Exception as ex:
+        print("verified.json invalid JSON (ignored):", ex, file=sys.stderr)
+        return None
+    names = obj.get("verified") if isinstance(obj, dict) else None
+    if not isinstance(names, list):
+        print("verified.json has no verified array (ignored)", file=sys.stderr)
+        return None
+    result = {str(n).strip().lower() for n in names if isinstance(n, str) and n.strip()}
+    return result or None
+
+
+def _iter_items(catalog):
+    featured = catalog.get("featured")
+    if isinstance(featured, list):
+        for x in featured:
+            if isinstance(x, dict) and x.get("name"):
+                yield x
+    cats = catalog.get("categories")
+    if isinstance(cats, list):
+        for c in cats:
+            if not isinstance(c, dict):
+                continue
+            items = c.get("items")
+            if isinstance(items, list):
+                for x in items:
+                    if isinstance(x, dict) and x.get("name"):
+                        yield x
+
+
+def _apply_verified(catalog, verified_set):
+    """Set verified on every item only when a non-empty whitelist was loaded.
+
+    Missing/corrupt/empty verified.json returns None from _load_verified() and
+    preserves item.verified (manual/community registration) untouched.
+    """
+    if verified_set is None:
+        return 0
+    count = 0
+    for item in _iter_items(catalog):
+        hit = str(item.get("name") or "").strip().lower() in verified_set
+        item["verified"] = hit
+        if hit:
+            count += 1
+    return count
+
+
+def _upsert_items(old_items, fresh_items):
+    """Merge fresh upstream entries into old ones by name; never delete."""
+    old_map = {}
+    for x in old_items:
+        if isinstance(x, dict) and x.get("name"):
+            old_map[str(x["name"]).strip().lower()] = x
+    out = []
+    seen = set()
+    for x in fresh_items:
+        if not isinstance(x, dict) or not x.get("name"):
+            continue
+        k = str(x["name"]).strip().lower()
+        prev = old_map.get(k)
+        if prev is not None:
+            merged = dict(prev)
+            for field, value in x.items():
+                # Manual/community fields survive even when upstream is empty.
+                if field in MANUAL_FIELDS and not value and prev.get(field):
+                    continue
+                merged[field] = value
+            merged.pop("stale", None)
+            out.append(merged)
+        else:
+            out.append(dict(x))
+        seen.add(k)
+    for k, prev in old_map.items():
+        if k not in seen:
+            kept = dict(prev)
+            kept["stale"] = True
+            out.append(kept)
+    # Pinned / manual entries keep their previous relative order at the front;
+    # only remaining entries are ranked by weekly downloads.
+    old_order = {k: i for i, k in enumerate(old_map)}
+
+    def _order_key(x):
+        k = str(x.get("name") or "").strip().lower()
+        return (old_order.get(k, len(old_order)), k)
+
+    pinned = [x for x in out if x.get("pinned") or x.get("manual")]
+    normal = [x for x in out if not (x.get("pinned") or x.get("manual"))]
+    pinned.sort(key=_order_key)
+    normal.sort(key=lambda x: (-_safe_int(x.get("weekly")), str(x.get("name") or "").lower()))
+    return pinned + normal
+
+
+def _content_fingerprint(obj):
+    """Compare catalog content ignoring the write timestamp pushed_at."""
+    copy = dict(obj)
+    copy.pop("pushed_at", None)
+    return json.dumps(copy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _strip_verified(obj):
+    """Recursively drop per-item verified flags to detect whitelist-only changes."""
+    if isinstance(obj, dict):
+        return {k: _strip_verified(v) for k, v in obj.items() if k != "verified"}
+    if isinstance(obj, list):
+        return [_strip_verified(v) for v in obj]
+    return obj
+
+
+def _parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="Refresh dsh-my-market catalog.json")
+    ap.add_argument("--incremental", action="store_true",
+                    help="reuse catalog entries when last pushed_at is <1h ago (reduces 429)")
+    ap.add_argument("--full", action="store_true",
+                    help="force full upstream fetch and rebuild (may remove entries)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="validate and print plan without writing any files")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    args = _parse_args(argv)
     deadline = time.monotonic() + _round_timeout()
-    baseline = _load_baseline()
+    baseline, baseline_source = _load_baseline()
+    # If catalog.json was lost/corrupt, start from the latest valid snapshot.
+    if baseline_source and baseline_source.startswith("snapshot:") and not args.dry_run:
+        print("catalog unreadable; restoring %s" % baseline_source, file=sys.stderr)
+        _write_bytes_atomic(CATALOG, json.dumps(baseline, ensure_ascii=False, separators=(",", ":")))
     old_updated = _safe_str(baseline.get("updatedAt"))
     old_featured = [x for x in baseline.get("featured", [])
                     if isinstance(x, dict) and x.get("name")] if isinstance(baseline.get("featured"), list) else []
@@ -251,9 +529,10 @@ def main():
             if isinstance(c, dict) and isinstance(c.get("key"), str):
                 old_cats[c["key"]] = c
 
+    verified_set = _load_verified()
     catalog = {
         "v": 1,
-        "updatedAt": old_updated or datetime.now(timezone.utc).isoformat(),
+        "updatedAt": old_updated or _iso_now(),
         "featured": [],
         "categories": [],
         "stale": False,
@@ -262,47 +541,85 @@ def main():
     refreshed_sections = 0
     stale_sections = 0
     npm_ok = False
+    skip_fetch = False
 
-    try:
-        objs = fetch("keywords:dsh-plugin", 250, deadline=deadline)
-        items = [pack(o) for o in objs]
-        items = [x for x in items if x and x["name"]]
-        items.sort(key=lambda x: x["weekly"], reverse=True)
-        if items:
-            catalog["featured"] = items[:100]
-            npm_ok = True
-            refreshed_sections += 1
-    except Exception as ex:
-        print("npm fetch failed:", ex, file=sys.stderr)
-
-    if not catalog["featured"] and old_featured:
-        catalog["featured"] = old_featured
-        stale_sections += 1
-        print("featured: reusing %d old entries (stale)" % len(old_featured), file=sys.stderr)
-
-    for c in CATEGORIES:
-        entry = {k: c[k] for k in ("key", "zh", "en", "q")}
-        fresh = []
-        try:
-            objs = fetch("keywords:dsh-plugin " + c["q"], 60, deadline=deadline)
-            xs = [pack(o, c.get("zh", "")) for o in objs]
-            xs = [x for x in xs if x and ("dsh" in x["name"].lower() or "deepseek" in x["name"].lower())]
-            xs.sort(key=lambda x: x["weekly"], reverse=True)
-            fresh = xs[:30]
-        except Exception as ex:
-            print("category %s failed: %s" % (c["key"], ex), file=sys.stderr)
-        if fresh:
-            entry["items"] = fresh
-            refreshed_sections += 1
+    if args.incremental and not args.full:
+        last_dt, last_src = _last_push_time(baseline)
+        age = (datetime.now(timezone.utc) - last_dt).total_seconds() if last_dt else None
+        if age is not None and 0 <= age < INCREMENTAL_MIN_AGE:
+            skip_fetch = True
+            print("incremental skip: pushed_at %s (%s) is %ds ago (<%ds); reusing old entries" %
+                  (last_dt.isoformat(), last_src, int(age), INCREMENTAL_MIN_AGE))
+            catalog["featured"] = [dict(x) for x in old_featured]
+            catalog["categories"] = []
+            for c in CATEGORIES:
+                prev = old_cats.get(c["key"], {})
+                entry = {k: c[k] for k in ("key", "zh", "en", "q")}
+                old_items = prev.get("items") if isinstance(prev.get("items"), list) else []
+                entry["items"] = [dict(x) for x in old_items if isinstance(x, dict) and x.get("name")]
+                if prev.get("stale"):
+                    entry["stale"] = True
+                    stale_sections += 1
+                catalog["categories"].append(entry)
+            if baseline.get("stale"):
+                catalog["stale"] = True
+            src = baseline.get("sources")
+            catalog["sources"] = (src if isinstance(src, dict)
+                                  else {"npm": False, "github": False, "gitee": False})
+            npm_ok = bool(catalog["sources"].get("npm"))
         else:
-            old_items = old_cats.get(c["key"], {}).get("items")
-            if isinstance(old_items, list) and old_items:
-                entry["items"] = old_items
-                entry["stale"] = True
-                stale_sections += 1
+            print("incremental: last push older than %ds (%s), fetching" %
+                  (INCREMENTAL_MIN_AGE, last_src or "none"))
+
+    if not skip_fetch:
+        try:
+            objs = fetch("keywords:dsh-plugin", 250, deadline=deadline)
+            items = [pack(o) for o in objs]
+            items = [x for x in items if x and x["name"]]
+            items.sort(key=lambda x: x["weekly"], reverse=True)
+            fresh_featured = items[:100]
+            if fresh_featured:
+                catalog["featured"] = (fresh_featured if args.full
+                                       else _upsert_items(old_featured, fresh_featured))
+                npm_ok = True
+                refreshed_sections += 1
+        except Exception as ex:
+            print("npm fetch failed:", ex, file=sys.stderr)
+
+        if not catalog["featured"] and old_featured:
+            # Section-level stale only: keep old entries verbatim (order, fields,
+            # no per-item stale flags and no weekly re-sort).
+            catalog["featured"] = [dict(x) for x in old_featured]
+            stale_sections += 1
+            print("featured: reusing %d old entries (stale)" % len(old_featured), file=sys.stderr)
+
+        for c in CATEGORIES:
+            entry = {k: c[k] for k in ("key", "zh", "en", "q")}
+            prev = old_cats.get(c["key"], {})
+            old_items = prev.get("items") if isinstance(prev.get("items"), list) else []
+            fresh = []
+            try:
+                objs = fetch("keywords:dsh-plugin " + c["q"], 60, deadline=deadline)
+                xs = [pack(o, c.get("zh", "")) for o in objs]
+                xs = [x for x in xs if x and ("dsh" in x["name"].lower() or "deepseek" in x["name"].lower())]
+                xs.sort(key=lambda x: x["weekly"], reverse=True)
+                fresh = xs[:30]
+            except Exception as ex:
+                print("category %s failed: %s" % (c["key"], ex), file=sys.stderr)
+            if fresh:
+                entry["items"] = fresh if args.full else _upsert_items(old_items, fresh)
+                refreshed_sections += 1
             else:
-                entry["items"] = []
-        catalog["categories"].append(entry)
+                if old_items:
+                    # Section-level stale only: preserve old entries verbatim.
+                    entry["items"] = [dict(x) for x in old_items if isinstance(x, dict) and x.get("name")]
+                    entry["stale"] = True
+                    stale_sections += 1
+                else:
+                    entry["items"] = []
+            catalog["categories"].append(entry)
+
+    verified_count = _apply_verified(catalog, verified_set)
 
     # Schema self-check: warn (don't block) when critical fields are missing,
     # so a silent field regression (q/avatar/keywords/updated) is visible in logs.
@@ -325,18 +642,64 @@ def main():
     any_data = bool(catalog["featured"]) or any(c.get("items") for c in catalog["categories"])
     if not any_data:
         print("all sources failed; keeping previous catalog.json (no data written)", file=sys.stderr)
-        return
+        return 1
+    only_verified_or_format = False
+    if skip_fetch:
+        if _content_fingerprint(catalog) == _content_fingerprint(baseline):
+            print("incremental skip: catalog unchanged (no data written)", file=sys.stderr)
+            return 0
+        # A verified.json update (or equivalent formatting) must not refresh
+        # pushed_at, otherwise the 1h --incremental skip window resets.
+        base_cmp = dict(baseline)
+        if not isinstance(base_cmp.get("sources"), dict):
+            # Non-dict sources in an old catalog are normalized into the
+            # default shape above; that is a format-only difference.
+            base_cmp["sources"] = catalog["sources"]
+        if (_content_fingerprint(_strip_verified(catalog))
+                == _content_fingerprint(_strip_verified(base_cmp))):
+            only_verified_or_format = True
     # Only advance updatedAt when EVERY section was refreshed; reusing stale
     # sections must not make old data look freshly fetched to the client.
     if refreshed_sections and not stale_sections:
-        catalog["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        catalog["updatedAt"] = _iso_now()
     if stale_sections:
         catalog["stale"] = True
     catalog["sources"] = {"npm": npm_ok, "github": False, "gitee": False}
+    if only_verified_or_format:
+        pushed = baseline.get("pushed_at")
+        if isinstance(pushed, str) and pushed:
+            catalog["pushed_at"] = pushed
+        else:
+            catalog.pop("pushed_at", None)
+        print("incremental: only verified/format differences; keeping pushed_at", file=sys.stderr)
+    else:
+        catalog["pushed_at"] = _iso_now()
 
-    _atomically_write(catalog)
-    print("catalog refreshed: featured=%d categories=%d updatedAt=%s stale=%s" %
-          (len(catalog["featured"]), len(catalog["categories"]), catalog["updatedAt"], catalog["stale"]))
+    if args.dry_run:
+        print("[dry-run] validated: featured=%d categories=%d verified=%d stale=%s "
+              "snapshot_next=%s (no files written)" %
+              (len(catalog["featured"]), len(catalog["categories"]), verified_count,
+               catalog["stale"], "%s.snapshot-%d.json" %
+               (CATALOG.stem, (_snapshot_paths()[0][0] if _snapshot_paths() else 0) + 1)))
+        return 0
+
+    _rotate_snapshot()
+    try:
+        _atomically_write(catalog)
+    except Exception as ex:
+        print("catalog write failed:", ex, file=sys.stderr)
+        snaps = _snapshot_paths()
+        if snaps:
+            try:
+                _write_bytes_atomic(CATALOG, snaps[0][1].read_text("utf-8"))
+                print("rolled back catalog from %s" % snaps[0][1].name, file=sys.stderr)
+            except Exception as ex2:
+                print("snapshot rollback failed:", ex2, file=sys.stderr)
+        raise
+    print("catalog refreshed: featured=%d categories=%d verified=%d updatedAt=%s stale=%s pushed_at=%s" %
+          (len(catalog["featured"]), len(catalog["categories"]), verified_count,
+           catalog["updatedAt"], catalog["stale"], catalog["pushed_at"]))
+    return 0
 
 
 if __name__ == "__main__":

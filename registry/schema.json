@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/1xjinfeng2/deep-seek/blob/main/dsh-my-market/registry/schema.json",
+  "title": "dsh-my-market community plugin registration manifest",
+  "description": "单个插件的社区登记清单（registry/plugins/<id>/plugin.json）。只允许声明式元数据，禁止任何脚本、命令、安装器或可执行字段；所有 URL 必须为不含凭据与控制字符且含合法主机名的 https 地址（校验以 tools/validate-registry.mjs 的 checkHttpsUrl 为准）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "description",
+    "category",
+    "purpose",
+    "verified",
+    "addedAt",
+    "tags",
+    "maintainers"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "npm 包名（与 npm registry 上的包一致，可带 scope），不得尾点或尾横线。",
+      "maxLength": 214,
+      "pattern": "^(?:@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/)?[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$"
+    },
+    "name": {
+      "type": "string",
+      "description": "展示名称。",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "description": "一句话用途说明。",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "category": {
+      "type": "string",
+      "description": "发现页分类键，例如 context / productivity / mcp / ui / browser。",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "purpose": {
+      "type": "string",
+      "description": "用途标签（kebab-case），用于按场景筛选。",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "verified": {
+      "type": "boolean",
+      "description": "是否进入 registry/verified.json 白名单；true 表示社区/维护者核验过来源，并非官方认证。"
+    },
+    "verifiedBy": {
+      "type": "string",
+      "description": "核验者或核验依据（例如维护者 GitHub 账号、PR 编号或仓库来源）；verified 为 true 时必填且不得为空白。",
+      "maxLength": 200
+    },
+    "repository": {
+      "type": "string",
+      "description": "源码仓库地址，必须为不含凭据、控制字符且含合法主机名的 https URL。",
+      "pattern": "^https://(?![^/]*@)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::\\d{1,5})?(?:/[^\\s\\u0000-\\u001f\\u007f]*)?$"
+    },
+    "homepage": {
+      "type": "string",
+      "description": "项目主页，必须为不含凭据、控制字符且含合法主机名的 https URL。",
+      "pattern": "^https://(?![^/]*@)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::\\d{1,5})?(?:/[^\\s\\u0000-\\u001f\\u007f]*)?$"
+    },
+    "tags": {
+      "type": "array",
+      "description": "检索关键词标签。",
+      "uniqueItems": true,
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32,
+        "pattern": "^[a-z0-9][a-z0-9._-]*$"
+      }
+    },
+    "addedAt": {
+      "type": "string",
+      "description": "登记日期（YYYY-MM-DD，UTC）。",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "maintainers": {
+      "type": "array",
+      "description": "维护者列表（GitHub 账号或显示名）。",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "verified": { "const": true } },
+        "required": ["verified"]
+      },
+      "then": {
+        "required": ["verifiedBy"],
+        "properties": { "verifiedBy": { "minLength": 1, "pattern": "\\S" } }
+      }
+    }
+  ]
+}

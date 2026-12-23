@@ -13,18 +13,36 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 
 | 工具 | 作用 |
 | --- | --- |
-| `my_market_search(query, size, dshOnly)` | 搜索 npm registry 上的真实 DSH 插件，默认过滤 DSH 生态、按周下载量排序 |
-| `my_market_detail(name)` | 查包的最新版本详情：许可证、主页、仓库、关键词、Node / DSH 版本要求（发布时间未获取，/latest 不含该字段） |
-| `my_market_install(name)` | 核验包并返回安全安装步骤（不静默安装，给出确切包名与版本） |
+| `my_market_search(query, size, dshOnly, sort, verifiedOnly, category)` | 搜索 npm registry 上的真实 DSH 插件，默认过滤 DSH 生态，支持多维排序与组合筛选 |
+| `my_market_detail(name)` | 查包的最新版本详情：许可证、主页、仓库、关键词、Node / DSH 版本要求（发布时间未获取，/latest 不含该字段）与生命周期标记；不返回 verified 字段（verified 徽章由 Client 面板展示） |
+| `my_market_install(name, version?)` | 核验包、执行安装前安全审计并返回安全安装步骤（不静默安装，可选 `version` 精确锁定版本，给出确切包名、版本、pin 与回滚引导） |
 | `my_market_github(query, limit)` | 在 GitHub 搜 DSH 相关仓库，按 star 排序 |
 
 ### Web 面板（Client，`lib/client.js`）
 
 插件管理器中的三个标签页：
 
-- **首页**：按真实周下载量排序的热门 DSH 插件，可按活跃热度 / 名称 / 更新时间排序，支持收藏。
-- **发现**：按用途分类浏览，合并服务器目录与 npm / 第三方索引结果，支持翻页与关键词过滤。
-- **已安装**：列出当前 profile 的插件，支持一键更新、批量卸载、启用 / 禁用；安装与更新结果如实显示 `application` 状态，失败时提示用 `dsh-undo-savepoint` 回退。
+- **首页**：按真实周下载量排序的热门 DSH 插件，支持下载量 / 活跃热度 / 名称 / 更新时间多维排序与收藏（个人评分仅本地展示，不参与排序）。
+- **发现**：按分类键与用途标签浏览，合并服务器目录与 npm / 第三方索引结果，支持 `verifiedOnly`、生命周期与关键词组合筛选及翻页。
+- **已安装**：列出当前 profile 的插件，支持关键词搜索、`dshOnly` 过滤、一键更新、批量卸载、启用 / 禁用；安装与更新结果如实显示 `application` 状态，失败时提示用 `dsh-undo-savepoint` 回退。
+
+### 本轮新增能力（15 项）
+
+1. **verified 徽章**：依据构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、服务器目录与可信仓库来源标记插件，一眼区分已核验与未核验条目。
+2. **安装前安全审计**：`my_market_install` 检查依赖脚本、元数据异常等风险，按 safe / caution / high 分级输出风险分与逐条依据，由用户自行决定是否继续。
+3. **MCP 端点 `/mcp`**：可选服务器提供 JSON-RPC MCP 端点，供 MCP 客户端直接检索市场目录（含健康诊断与版本协商）。
+4. **`llms.txt`**：面向 LLM 的精简目录索引入口，描述可用端点与用途。
+5. **`llms-full.txt`**：面向 LLM 的分段完整目录文本，便于上下文检索与引用。
+6. **`openapi.json`**：可选服务器的 OpenAPI 描述，便于自动生成客户端与接口文档。
+7. **分类键与用途标签**：`context` / `mcp` / `browser` / `ui` 等为发现页分类键（`category`），另有 `purpose` 用途标签用于按场景筛选。
+8. **多维排序**：下载量、活跃热度、名称、更新时间；本地个人评分仅展示，不参与排序。
+9. **组合筛选**：发现页支持分类、用途标签、`verifiedOnly`、生命周期与关键词叠加过滤；已安装页支持搜索与 `dshOnly` 过滤。
+10. **本地个人评分**：给插件打星并仅本地展示（不参与排序），保存在浏览器 localStorage，不上传。
+11. **操作历史**：面板记录安装 / 更新 / 卸载 / 启用等操作结果与时间，便于回溯。
+12. **诊断报告**：异常边界提供「复制诊断信息」，包含错误分类、来源与上下文，便于反馈问题。
+13. **版本 pin 与回滚引导**：安装步骤给出确切包名与版本 pin，并在变更失败时引导 `dsh-undo-savepoint` 回退。
+14. **生命周期标记**：区分活跃、废弃 / deprecated、git 源等状态，不把不可更新的插件伪装成可更新。
+15. **增量刷新与快照**：服务端目录按增量刷新并保留上一版快照，刷新失败时回退旧数据，避免目录被清空。
 
 其他内置能力：225 条中英译文（打包时注入，展示不依赖外部翻译服务）、本地缓存兜底（30 分钟 TTL，
 断网或弱网时先显示缓存再后台刷新）、catalog schema 校验（缺字段不会静默丢失）、
@@ -61,9 +79,20 @@ Host 工具（Agent 侧）另支持 3 个可选环境变量覆盖公共 API 端�
 | `DSH_MY_MARKET_NPM_REGISTRY` | `https://registry.npmjs.org` |
 | `DSH_MY_MARKET_GITHUB_API` | `https://api.github.com/search/repositories` |
 
-**信任边界**：仅接受 `https://` URL（不允许凭据或其他协议），避免误配导致 SSRF 一类风险；
-这些变量只影响 Host 工具的出站查询，不影响 Web 面板。只有当你信任该镜像 / 代理时才配置它们，
-因为此后查询会发往该自配端点而非公共 API；面板的服务器地址与索引源同样只应使用你信任的地址。
+可选服务端（见 `deploy-server/DEPLOY.md`）的安全与镜像环境变量：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MARKET_TRANSLATE_TOKEN` | 空（不启用） | 设置后 `/translate` 必须携带 `Authorization: Bearer <token>` 或 `token=<token>`，否则 401；仅从环境变量读取，不写入缓存或日志 |
+| `MARKET_TRANSLATE_RATE` | `30` | `/translate` 单 IP 每分钟滑动窗口上限，超限 429 并带 `Retry-After`；`0` 关闭限流 |
+| `NPM_SEARCH_MIRRORS`（MIRRORS） | npm 官方 + npmmirror | 逗号分隔的 npm 搜索镜像地址，刷新目录时按序回退，无需改源码 |
+| `MARKET_HOST` / `MARKET_PORT` | `0.0.0.0` / `8080` | 监听地址与端口；只供本机使用时把 `MARKET_HOST` 设为 `127.0.0.1` |
+
+**信任边界**：端点与镜像配置仅接受 `https://` URL（不允许凭据或其他协议），避免误配导致 SSRF 一类风险；
+`DSH_MY_MARKET_*` 只影响 Host 工具的出站查询，不影响 Web 面板；`NPM_SEARCH_MIRRORS` 只影响可选服务端刷新。
+只有当你信任该镜像 / 代理时才配置它们，因为此后查询会发往该自配端点而非公共 API；
+面板的服务器地址与索引源同样只应使用你信任的地址。启用 `MARKET_TRANSLATE_TOKEN` 时，
+不要把 token 明文写进 0644 的 systemd unit，优先使用 600 权限的 `EnvironmentFile`，且不要提交到仓库。
 
 ## 从仓库源码构建
 
@@ -97,6 +126,29 @@ node tools/build-deploy-bundle.mjs   # 仅仓库源码可用，npm 发布包不�
 把生成的 `deploy-server/deploy-bundle.sh` 传到服务器执行一条命令即可解包 Python 文件、
 编译、刷新目录数据。服务端逻辑改动请改 `deploy-server/*.py` 后重新生成部署包。
 
+## 社区登记与贡献
+
+`registry/` 是社区维护的声明式插件登记目录，**只含元数据，不执行任何脚本或安装逻辑**：
+
+- `registry/schema.json`：JSON Schema（draft 2020-12），定义单个登记清单字段与 `additionalProperties: false`；`repository` / `homepage` 必须为不含凭据与控制字符且含合法主机名的 `https://` URL；URL 语义以 `tools/validate-registry.mjs` 的 `checkHttpsUrl` 为准，`verified=true` 时 `verifiedBy` 必填且不得为空白。
+- `registry/verified.json`：已核验插件白名单（`version` / `updatedAt` / `sources` / `verified`），随 npm 包通过 `exports` 暴露，是社区登记与 CI 校验的双向一致性来源；**Web 面板不在运行时读取该文件**。
+- `registry/plugins/<id>/plugin.json`：每个插件一个登记清单；当前 11 个白名单 id 均有对应清单，目录名须与 `id` 一致。校验要求「白名单 ⇔ `verified=true` 清单」双向一致，并禁止符号链接（含 junction）与空目录。
+
+**面板 verified 来源**：Web 面板使用构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、可选服务器的目录数据以及可信仓库来源显示 verified 徽章，不会在运行时读取 `registry/`。Host 工具 `my_market_detail` 不返回 verified 字段，verified 是 Client 面板能力。
+
+`plugin.json` 字段：`id`（npm 包名）、`name`、`description`、`category`、`purpose`（用途标签）、
+`verified`（bool）、`verifiedBy`（谁 / 什么依据，`verified=true` 时必填）、`repository`、`homepage`、
+`tags`、`addedAt`（`YYYY-MM-DD`）、`maintainers`。禁止 `scripts`、`install`、`command` 等额外危险字段。
+
+提交新插件的 PR 流程：
+
+1. 在 `registry/plugins/<npm包名>/plugin.json` 新建清单，按 `registry/schema.json` 填写；目录名须与 `id` 一致。
+2. 如需 verified 徽章，附带可复核的来源 / 核验依据，并把 `id` 同步加入 `registry/verified.json` 的 `verified` 数组；白名单中每个 id 都必须有 `verified=true` 的对应清单，`verified=false` 的条目不得出现在该数组中。
+3. 本地先运行 `node tools/validate-registry.mjs`（`--json` 查看汇总，`--help` 查看用法，未知参数会报错退出）。
+4. 发起 PR：`.github/workflows/validate-registry.yml` 在 PR、push 到 `main` 与手动触发时以 Node 22 执行同一校验，并通过 `paths` 过滤仅在 registry、校验脚本、工作流与 `package.json` 变更时触发。要落实「不通过不能合并」，需在仓库分支保护设置中把 **Validate Registry** 设为必需检查，仅配置工作流并不会阻止合并。
+
+verified 仅表示社区 / 维护者核验过来源与元数据，**不是 DSH 官方认证或安全背书**；安装前仍请阅读安全审计结果并自行判断。
+
 ## 常见问题
 
 - **装了之后界面没变化？** 本地目录是 Junction，改完源码对该插件执行一次
@@ -106,13 +158,22 @@ node tools/build-deploy-bundle.mjs   # 仅仓库源码可用，npm 发布包不�
 - **看到 `application=failed`？** 这表示远端调用成功但变更未生效，安装 / 更新失败时
   面板会提示用 `dsh-undo-savepoint` 回退。
 - **更新计划里 git 源插件显示「需单独处理」？** git 源没有 registry 版本可比，
-  插件不会假装有版本可更新，需在官方插件管理器手动更新或自行到源仓库确认。
+  插件不会假装有版本可更新，需在官方插件管理器手动更新或自行到源仓库确认；安装 git 源后
+  也请用官方插件管理器执行更新，不要期望本市场伪造 commit 更新。
+- **verified 徽章代表什么？** 表示构建期内置的精选清单（与 `registry/verified.json` 同步维护）包含该插件，
+   或来自服务器目录 / 可信仓库托管主机且未被标记 deprecated；这是社区 / 维护者核验（含社区 PR 登记），
+   **不是 DSH 官方认证，也不等于安全保证**，安装前请仍看安全审计与包详情。
+- **我打的星标 / 个人评分会同步给别人吗？** 不会。收藏与个人评分只保存在当前浏览器的 localStorage，
+   评分仅本地展示、不参与排序，仅本机可见，不上传服务器，也不写入 `registry/`。
+- **社区 PR 校验失败怎么排查？** 本地运行 `node tools/validate-registry.mjs`，按提示检查 `id` 与目录名一致、
+   `verified` 与白名单双向一致、URL 为不含凭据 / 控制字符且含合法主机名的 `https://`、
+   没有危险字段（如 `scripts` / `install` / `command` / `url`），以及没有符号链接或空目录。
 
 ## 隐私
 
 本插件**默认不上传用户数据**。所有查询由你的机器直接发往公共 API（npm registry、GitHub API）
 或你自行配置的索引源 / 自建服务器；服务器地址与索引源默认留空且完全可配置。
-收藏、缓存、服务器配置只存在浏览器 localStorage 中。
+收藏、个人评分、操作历史、缓存与服务器配置只存在浏览器 localStorage 中。
 
 **翻译例外**：中文界面优先使用内置 225 条译文；当英文描述未命中内置译文时，
 该英文文本会发往你自配的服务器 `/translate`，若未配置服务器或翻译失败，则发往公共
@@ -120,6 +181,14 @@ MyMemory 翻译服务（`api.mymemory.translated.net`）。如果自建服务器
 启用，服务端在 MyMemory 失败时还会回退到 Google 非官方翻译端点
 （`translate.googleapis.com`）。若你不希望任何描述文本离开本机，请不要启用相关翻译请求，
 或在自配可信代理上提供翻译服务。
+
+**端点暴露与第三方信号**：可选服务器提供的 `/mcp`、`/llms.txt`、`/llms-full.txt`、
+`/openapi.json`、`/catalog.json`、`/health` 默认无鉴权且返回 `CORS: *`，
+`MARKET_HOST` 默认 `0.0.0.0`（监听所有网卡）；公网部署应把 `MARKET_HOST` 设为
+`127.0.0.1` 或在反向代理层增加鉴权，避免目录与检索接口被任意访问。
+客户端与可选服务端还会向 `api.npmjs.org`、`unpkg.com`、`api.github.com`、
+`avatars.githubusercontent.com`、`github.com` 发出请求，其中可能包含所查包名、
+搜索关键词或仓库所有者。本插件没有分析、埋点或遥测上报。
 
 ## 目录结构
 
@@ -132,7 +201,9 @@ dsh-my-market/
 ├── src/client.js         # Client 源码
 ├── src/pure.js           # 纯函数单一来源
 ├── i18n/translations.json# 225 条译文数据
-├── tools/                # 构建器、单测、部署打包器
+├── registry/             # 社区登记：schema.json、verified.json、plugins/*/plugin.json
+├── tools/                # 构建器、单测、部署打包器、validate-registry.mjs
+├── .github/workflows/    # PR / push 时的社区清单校验 CI
 ├── deploy-server/        # 可选服务器 Python 源码与部署文档
 ├── locale/{zh,en}.json   # 展示元数据
 ├── docs/                 # 详情页与预览图

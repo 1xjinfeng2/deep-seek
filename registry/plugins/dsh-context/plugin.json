@@ -1,0 +1,14 @@
+{
+  "id": "dsh-context",
+  "name": "dsh-context",
+  "description": "为 DeepSeek Harness 提供会话上下文与记忆管理能力。",
+  "category": "context",
+  "purpose": "context-memory",
+  "verified": true,
+  "verifiedBy": "维护者核验；新条目提交流程见 README「社区登记与贡献」，verified=true 的 id 须同步加入 registry/verified.json",
+  "repository": "https://github.com/1xjinfeng2/deep-seek",
+  "homepage": "https://www.npmjs.com/package/dsh-context",
+  "tags": ["context", "memory", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["1xjinfeng2"]
+}

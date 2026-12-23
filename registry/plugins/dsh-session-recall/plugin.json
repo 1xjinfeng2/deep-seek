@@ -1,0 +1,14 @@
+{
+  "id": "dsh-session-recall",
+  "name": "dsh-session-recall",
+  "description": "跨会话历史记录确定性检索：向模型提供 recall 工具，按显式范围搜索过往会话日志。",
+  "category": "session",
+  "purpose": "session-recall",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（kittimzhe/dsh-session-recall 仓库）",
+  "repository": "https://github.com/kittimzhe/dsh-session-recall",
+  "homepage": "https://github.com/kittimzhe/dsh-session-recall#readme",
+  "tags": ["session", "recall", "transcript", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["kittimzhe"]
+}

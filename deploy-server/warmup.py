@@ -23,7 +23,7 @@ except Exception as ex:
     print("cannot import translate.py: %s" % ex, file=sys.stderr)
     sys.exit(1)
 
-CATALOG = ROOT / "catalog.json"
+CATALOG = Path(os.environ.get("MARKET_CATALOG", "").strip() or str(ROOT / "catalog.json"))
 
 
 def _warm_budget():

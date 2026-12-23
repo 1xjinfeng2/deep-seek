@@ -1,0 +1,36 @@
+name: Validate Registry
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'registry/**'
+      - 'tools/validate-registry.mjs'
+      - '.github/workflows/validate-registry.yml'
+      - 'package.json'
+  push:
+    branches:
+      - main
+    paths:
+      - 'registry/**'
+      - 'tools/validate-registry.mjs'
+      - '.github/workflows/validate-registry.yml'
+      - 'package.json'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-registry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate community registry manifests
+        run: node tools/validate-registry.mjs

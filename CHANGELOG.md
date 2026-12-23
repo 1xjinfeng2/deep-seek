@@ -7,8 +7,29 @@ from `package.json` (see `tools/build.mjs`).
 
 ## [Unreleased] (0.2.1 候选)
 
+### Added
+- verified 徽章：依据构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、服务器目录与可信仓库来源标记插件；verified 表示社区 / 维护者核验，并非官方认证。
+- 安装前安全审计：`my_market_install` 输出 safe / caution / high 分级、风险分与逐条发现，由用户确认后再安装。
+- 可选服务器 MCP 端点 `/mcp`：提供 JSON-RPC 检索能力、健康诊断与版本协商。
+- 面向 LLM 的静态文档：`llms.txt`（精简索引）、`llms-full.txt`（分段完整目录）与 `openapi.json`（接口描述）。
+- 分类键、用途标签与组合筛选：发现页按 `category` / `purpose` / `verifiedOnly` / 生命周期 / 关键词叠加过滤，已安装页支持搜索与 `dshOnly`；多维排序包含下载量、活跃热度、名称、更新时间（本地个人评分仅展示，不参与排序）。
+- 本地个人评分、操作历史与诊断报告：评分与历史仅存浏览器 localStorage，评分仅本地展示、不参与排序；异常边界提供可复制的诊断信息。
+- 版本 pin 与回滚引导：安装步骤给出确切包名与版本，变更失败时引导 `dsh-undo-savepoint` 回退。
+- 社区登记与 CI：`registry/schema.json`（draft 2020-12）、`registry/verified.json`、与 11 个白名单 id 一一对应的 `registry/plugins/<id>/plugin.json` 清单、`tools/validate-registry.mjs` 与 `.github/workflows/validate-registry.yml`（PR / push 到 main 与手动触发，带 paths 过滤，以 Node 22 校验；需在分支保护中将 Validate Registry 设为必需检查才能阻止合并）；`registry/verified.json` 与 `registry/schema.json` 随 npm 包通过 `exports` 暴露。
+
+### Changed
+- 生命周期标记：明确区分活跃、deprecated 与 git 源等状态，不再把 git 源插件伪装成可更新；更新计划如实提示在官方插件管理器手动处理。
+- 增量刷新与快照：服务端目录按增量刷新并保留上一版快照，刷新失败时沿用旧数据，避免目录被清空。
+- `README.md` 全面更新：补齐 15 项能力、环境变量与信任边界、社区登记与贡献流程、FAQ（git 源、verified 含义、个人评分仅本地）及目录结构。
+
+### Security
+- `MARKET_TRANSLATE_TOKEN`（常量时间比对，不写日志 / 缓存）与 `MARKET_TRANSLATE_RATE`（单 IP 每分钟滑动窗口限流，超限 429）保护 `/translate`。
+- `NPM_SEARCH_MIRRORS` 等镜像与端点仅接受不含凭据的 `https://` URL；社区清单校验禁止 `scripts` / `install` / `command` 等额外危险字段及非 https 或带凭据的 URL。
+- 已卸载的 `dsh-market-pro` / `dsh-xdpool` 明确排除在 verified 白名单之外。
+
 ### Fixed
 - 全面审查修复：构建链、Client / Host / 服务端逻辑与文档一致性。
+- 社区治理与校验加固：`tools/validate-registry.mjs` 增加白名单 ⇔ 已审核清单双向校验、硬编码危险字段递归黑名单、schema 关键约束防篡改、符号链接与空目录拒绝、`checkDate` 时间范围与 `BANNED_VERIFIED` 应用于清单 id，并支持 `--help` 与未知参数报错；`registry/schema.json` 收紧 URL / id / `verifiedBy` 约束并自洽；`README.md` 与 `CHANGELOG.md` 消除评分排序、Host verified 徽章等夸大描述，补齐端点暴露与第三方信号隐私说明；`package.json` 补 `registry/verified.json` 与 `registry/schema.json` 的 `exports`。
 - 构建链 `tools/build.mjs`：从 `src/pure.js` 的 export 清单自动推导去重列表；替换 / 去重失败或括号不闭合立即抛错，不再静默写出损坏产物；注入锚点校验唯一性；产物末尾执行 `node --check`；构建时间标注 UTC。
 - 构建链审查修复：`removeFunction` 注释剥离改为逐行向前扫描且 `j` 严格递减，并把 client 全文 EOL 规范化为 `\n`，消除 LF-only clone / CI 下 prepack 挂死；`removeConst` 标量分支保留上一行换行，避免 LF-only 下把紧邻的 `EmptyState` 定义并入注释行；LF-only 与 CRLF 均通过构建、`node --check` 与 `EmptyState` 保留检查。
 - 测试 `tools/test-logic.mjs` / `tools/test-host.mjs` / `tools/smoke.mjs`：补齐纯函数分支覆盖与构建产物契约测试；新增 25 项 Host 单测；smoke 遍历三个标签页并注入非空 mock 数据，覆盖 HomeView / DiscoverView / InstalledView 与卡片组件，effect 异常计入 failed 并打印，补齐 `document.getElementById` stub，将 `dsmm-instcard` 列为必需 marker。

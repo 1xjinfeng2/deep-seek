@@ -4,6 +4,10 @@
 // relative requires, so all code must end up in one file).
 
 // Compare two semver-ish versions (numeric parts only); true if a > b.
+function numOr0(v) {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
 function versionNewer(a, b) {
   // Build metadata ('+build-1') is not a prerelease marker; strip it first.
   const sa = String(a || '').replace(/^v/i, '').split('+')[0]
@@ -54,17 +58,225 @@ function heatScore(p, now) {
 function sortItems(list, by) {
   const a = Array.isArray(list) ? list.slice() : []
   if (by === 'name') return a.sort((x, y) => (x.name || '').localeCompare(y.name || ''))
-  if (by === 'updated') return a.sort((x, y) => String(y.updated || y.date || '').localeCompare(String(x.updated || x.date || '')))
+  if (by === 'updated') return a.sort((x, y) => String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || '')))
+  if (by === 'stars') return a.sort((x, y) => (numOr0(y.stars) - numOr0(x.stars))
+    || (numOr0(y.weekly) - numOr0(x.weekly))
+    || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
+    || (x.name || '').localeCompare(y.name || ''))
+  if (by === 'compat') return a.sort((x, y) => (compatScore(y) - compatScore(x))
+    || (numOr0(y.weekly) - numOr0(x.weekly))
+    || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
+    || (x.name || '').localeCompare(y.name || ''))
   if (by === 'active') {
     const now = Date.now()
     return a.sort((x, y) => (heatScore(y, now) - heatScore(x, now))
-      || ((y.weekly || 0) - (x.weekly || 0))
-      || String(y.updated || y.date || '').localeCompare(String(x.updated || x.date || ''))
+      || (numOr0(y.weekly) - numOr0(x.weekly))
+      || String(y.updated || y.pushedAt || y.date || '').localeCompare(String(x.updated || x.pushedAt || x.date || ''))
       || (x.name || '').localeCompare(y.name || ''))
   }
-  return a.sort((x, y) => (y.weekly || 0) - (x.weekly || 0))
+  return a.sort((x, y) => numOr0(y.weekly) - numOr0(x.weekly))
 }
 
+// Honest compatibility signal from declared metadata only: never claims a plugin
+// works on the current DSH just because it carries a dsh- prefix.
+function compatScore(p) {
+  if (!p || typeof p !== 'object') return 0
+  let s = 0
+  if (isDshRelated(p)) s += 40
+  const eng = p.dshEngine || p.engines?.dsh || p.dshVersion || ''
+  if (typeof eng === 'string' && eng.trim()) s += 30
+  if (verifiedInfoOf(p).verified) s += 10
+  return s
+}
+
+// Maintenance lifecycle from publish/update timestamps (>365d stale, >180d aging).
+// Unknown timestamps return 'unknown' — never guess "active" from missing data.
+function lifecycleOf(pushedAt, updated, now) {
+  const t0 = now === undefined ? Date.now() : now
+  if (!Number.isFinite(t0)) return 'unknown'
+  const candidates = [pushedAt, updated].filter(x => typeof x === 'string' && x.trim())
+  let ts = NaN
+  for (const c of candidates) {
+    const n = Date.parse(c)
+    if (Number.isFinite(n)) { ts = n; break }
+  }
+  if (!Number.isFinite(ts)) return 'unknown'
+  const days = (t0 - ts) / DAY
+  if (days < -1) return 'unknown' // future timestamp: don't claim freshness
+  if (days > 365) return 'stale'
+  if (days > 180) return 'aging'
+  return 'active'
+}
+
+// Stable purpose taxonomy (complements CATEGORIES without changing its keys/q).
+const PURPOSES = [
+  { key: 'memory', zh: '记忆与上下文', en: 'Memory & context', re: /context|memory|recall|compact|strata|记忆|上下文|压缩/i },
+  { key: 'browser', zh: '浏览器自动化', en: 'Browser automation', re: /browser|playwright|puppeteer|chrome|crawl|浏览器|网页/i },
+  { key: 'chart', zh: '图表与可视化', en: 'Charts & visualization', re: /chart|visual|graph|diagram|dashboard|canvas|whiteboard|univer|genui|图表|可视化|仪表盘|画布|白板/i },
+  { key: 'model', zh: '模型与连接', en: 'Models & connectors', re: /model|token|mcp|connector|provider|gateway|oauth|llm|模型|连接|网关|订阅/i },
+  { key: 'ui', zh: '界面与体验', en: 'UI & experience', re: /\bui\b|theme|skin|sidebar|panel|css|interface|界面|主题|皮肤|侧栏|体验/i },
+  { key: 'workflow', zh: '效率与工作流', en: 'Productivity & workflow', re: /todo|task|skill|agent|team|workflow|plan|remind|效率|工作流|任务|技能|提醒|通知/i },
+  { key: 'devops', zh: '开发与运维', en: 'Dev & ops', re: /git|worktree|ssh|terminal|shell|powershell|deploy|docker|undo|patch|snapshot|开发|运维|终端|补丁|快照|回滚/i },
+  { key: 'data', zh: '数据与知识', en: 'Data & knowledge', re: /search|database|sqlite|rag|knowledge|index|report|搜索|数据|知识|检索|索引|报告/i },
+]
+function purposeText(p) {
+  if (!p || typeof p !== 'object') return ''
+  const kws = Array.isArray(p.keywords) ? p.keywords.filter(k => typeof k === 'string') : []
+  return [p.name, p.description, p.category, p.verifiedBy, ...kws].filter(Boolean).join(' ')
+}
+function purposesOf(p) {
+  const text = purposeText(p)
+  if (!text) return []
+  return PURPOSES.filter(x => x.re.test(text)).map(x => x.key)
+}
+function primaryPurposeOf(p) { return purposesOf(p)[0] || '' }
+function purposeLabel(key, en) {
+  const x = PURPOSES.find(v => v.key === key)
+  return x ? (en ? x.en : x.zh) : ''
+}
+
+// Verification provenance: verified is a directory/registry signal, never an
+// official DSH endorsement unless the data itself explicitly says so.
+// A string "verified" value is only a checkable source when it is an actual
+// provenance label — never 'false'/'0'/'no'/'off' or similar negative tokens.
+const VERIFIED_NEGATIVE = /^(?:false|true|yes|1|0|no|off|on|none|null|undefined|未验证|已验证|是|否)$/i
+function verifiedSourceText(s) {
+  if (typeof s !== 'string') return ''
+  const t = s.trim()
+  return t && !VERIFIED_NEGATIVE.test(t) ? t : ''
+}
+function verifiedFlagOf(v) {
+  if (v === true) return true
+  if (v === false || v == null) return false
+  if (typeof v === 'number') return v === 1
+  if (typeof v === 'string') return Boolean(verifiedSourceText(v))
+  return false
+}
+// Strictly separate a checkable source from a mere audit note: only an explicit
+// source earns "✓ 已验证". An audit note alone is reported as `audit` with
+// verified:false so the UI cannot fabricate a curated provenance.
+function verifiedInfoOf(p) {
+  if (!p || typeof p !== 'object') return { verified: false, source: '', audit: '' }
+  const source = verifiedSourceText(p.verifiedBy)
+    || verifiedSourceText(p.verifiedSource)
+    || verifiedSourceText(p.verified)
+  const audit = typeof p.audit === 'string' ? p.audit
+    : typeof p.verifiedNote === 'string' ? p.verifiedNote : ''
+  return { verified: Boolean(source), source, audit }
+}
+// Collect explicit provenance from a flat list of normalized items (third-party
+// indexes): no default/curated source is invented for items without one.
+function verifiedNamesFromItems(items) {
+  const out = new Map()
+  for (const p of Array.isArray(items) ? items : []) {
+    if (!p || !p.name) continue
+    const info = verifiedInfoOf(p)
+    if (info.verified && info.source && !out.has(p.name)) out.set(p.name, info.source)
+  }
+  return out
+}
+// Extract verified names from catalog.verified / catalog.registry (arrays of
+// strings or objects, or key->value maps) and verified entries in featured/items.
+function verifiedNamesOf(cat) {
+  const out = new Map()
+  if (!cat || typeof cat !== 'object') return out
+  const add = (x, defSource) => {
+    if (typeof x === 'string') {
+      const n = x.trim()
+      if (n) out.set(n, out.get(n) || defSource)
+      return
+    }
+    if (!x || typeof x !== 'object') return
+    const n = typeof x.name === 'string' ? x.name.trim() : (typeof x.packageName === 'string' ? x.packageName.trim() : '')
+    if (!n || x.verified === false || (typeof x.verified === 'string' && !verifiedFlagOf(x.verified))) return
+    const src = verifiedSourceText(x.verifiedBy)
+      || verifiedSourceText(x.verifiedSource)
+      || verifiedSourceText(x.verified)
+      || defSource
+    out.set(n, out.get(n) || src)
+  }
+  for (const [field, defSource] of [['verified', '社区登记清单'], ['registry', '社区登记表']]) {
+    const v = cat[field]
+    if (Array.isArray(v)) for (const item of v) add(item, defSource)
+    else if (v && typeof v === 'object') {
+      for (const [k, val] of Object.entries(v)) {
+        if (verifiedFlagOf(val)) add(k, verifiedSourceText(val) || defSource)
+        else if (val && typeof val === 'object') add({ ...val, name: val.name || k }, defSource)
+      }
+    }
+  }
+  for (const key of ['featured', 'items']) {
+    if (Array.isArray(cat[key])) for (const item of cat[key]) if (item && verifiedFlagOf(item.verified)) add(item, '目录条目')
+  }
+  if (Array.isArray(cat.categories)) {
+    for (const c of cat.categories) if (c && Array.isArray(c.items)) {
+      for (const item of c.items) if (item && verifiedFlagOf(item.verified)) add(item, '目录条目')
+    }
+  }
+  return out
+}
+
+// Safe search text splitting: returns [{text, hit}] so UI can render <mark>
+// nodes via createElement. Never uses innerHTML.
+function searchParts(text, terms) {
+  const s = String(text == null ? '' : text)
+  const list = (Array.isArray(terms) ? terms : []).map(x => String(x || '').trim()).filter(Boolean)
+  if (!s || !list.length) return [{ text: s, hit: false }]
+  const uniq = Array.from(new Set(list.map(x => x.toLowerCase()))).sort((a, b) => b.length - a.length)
+  const esc = uniq.map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  let re
+  try { re = new RegExp('(' + esc.join('|') + ')', 'gi') } catch { return [{ text: s, hit: false }] }
+  return s.split(re).filter(part => part !== '').map(part => ({ text: part, hit: uniq.includes(part.toLowerCase()) }))
+}
+function matchesTerms(text, terms) {
+  const s = String(text == null ? '' : text).toLowerCase()
+  const list = (Array.isArray(terms) ? terms : []).map(x => String(x || '').trim().toLowerCase()).filter(Boolean)
+  return list.every(term => s.includes(term))
+}
+// Combined client-side filter: purposes (OR), verified, lifecycle, keywords (AND).
+function filterDiscover(items, opts) {
+  const o = opts || {}
+  const purposes = Array.isArray(o.purposes) ? o.purposes : []
+  const terms = Array.isArray(o.terms) ? o.terms : []
+  return (Array.isArray(items) ? items : []).filter(p => {
+    if (!p || !p.name) return false
+    if (purposes.length) {
+      // Cards show exactly one purpose pill (primaryPurposeOf); filter by the
+      // same primary purpose so results always match what the card displays.
+      if (!purposes.includes(primaryPurposeOf(p))) return false
+    }
+    if (o.verifiedOnly && !verifiedInfoOf(p).verified) return false
+    if (o.lifecycle && o.lifecycle !== 'all') {
+      if (lifecycleOf(p.pushedAt, p.updated) !== o.lifecycle) return false
+    }
+    if (terms.length) {
+      const blob = [p.name, p.description, p.category, p.audit, p.verifiedBy,
+        ...purposesOf(p).map(k => purposeLabel(k, false)),
+        ...(Array.isArray(p.keywords) ? p.keywords : [])].filter(Boolean).join(' ')
+      if (!matchesTerms(blob, terms)) return false
+    }
+    return true
+  })
+}
+
+// Unified redaction for diagnostic reports / operation logs. Scrubs URL
+// credentials, tokens, server addresses and internal IPs from any free text.
+function redactSensitive(v) {
+  let s = String(v == null ? '' : v)
+  // scheme://user:secret@host -> scheme://***@host
+  s = s.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1***@')
+  // Authorization: Bearer <token> (handle the Bearer prefix before generic key rules)
+  s = s.replace(/(\bauthorization\s*[:=]\s*)bearer\s+[^\s,;&)\]}]+/gi, '$1Bearer ***')
+  // token/password/api-key/authorization assignments (quoted or bare)
+  s = s.replace(/\b(bearer|token|password|passwd|api[_-]?key|authorization|secret|access[_-]?key|private[_-]?key)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;&)\]}]+)/gi, '$1=***')
+  // query-string credentials
+  s = s.replace(/([?&](?:token|password|api[_-]?key|key|secret|auth)=)([^&\s]+)/gi, '$1***')
+  // any http(s) registry / server URL
+  s = s.replace(/\bhttps?:\/\/[^\s<>"'`,;)\]}]+/gi, 'http(s)://[server]')
+  // bare localhost / internal IPs (10.x, 172.16-31.x, 192.168.x, 127.x) with optional port
+  s = s.replace(/\b(?:localhost|127\.0\.0\.1|(?:10|192\.168)\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d{1,5})?\b/gi, '[server]')
+  return s
+}
 // Error classification — maps raw errors to actionable categories.
 function classifyError(ex) {
   // Merge message + code + diagnostic so a generic message doesn't hide the real cause.
@@ -205,7 +417,10 @@ function validateCatalog(cat) {
 // ESM exports for tests. The build script strips the `export ` keyword when
 // inlining these functions into the DSH client bundle.
 export {
-  versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
+  numOr0, versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
+  compatScore, lifecycleOf, PURPOSES, purposesOf, primaryPurposeOf, purposeLabel,
+  verifiedSourceText, verifiedFlagOf, verifiedInfoOf, verifiedNamesFromItems,
+  verifiedNamesOf, redactSensitive, searchParts, matchesTerms, filterDiscover,
 }

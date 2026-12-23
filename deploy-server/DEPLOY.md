@@ -28,7 +28,8 @@ node tools/build-deploy-bundle.mjs
 bash deploy-bundle.sh <SERVER_DIR>
 ```
 
-脚本会把 4 个 Python 文件解包到临时目录、`py_compile` 全部通过后逐文件原子替换目标文件，
+脚本会把 4 个 Python 文件（以及从 `registry/verified.json` 读取、通过校验时附带的
+可选 `verified.json.new`）解包到临时目录、`py_compile` 全部通过后逐文件原子替换目标文件，
 随后刷新一次目录并打印结果。之后仍按下方步骤配置 systemd 常驻与定时任务。
 `deploy-bundle.sh` 是生成物，修改服务端逻辑请改 `deploy-server/*.py` 后重新生成。
 
@@ -70,9 +71,130 @@ systemctl status dsh-market --no-pager
 (
   crontab -l 2>/dev/null
   echo "0 * * * * cd <SERVER_DIR> && <PYTHON_BIN> refresh.py >> /var/log/dsh-market-refresh.log 2>&1"
+  # 若希望每小时刷新时减少 npm 429，可改用 --incremental（距上次推送 <1 小时则复用旧条目）：
+  # echo "0 * * * * cd <SERVER_DIR> && <PYTHON_BIN> refresh.py --incremental >> /var/log/dsh-market-refresh.log 2>&1"
   echo "20 * * * * cd <SERVER_DIR> && WARM_MAX=70 <PYTHON_BIN> warmup.py >> /var/log/dsh-market-warmup.log 2>&1"
 ) | crontab -
 ```
+
+## HTTP 端点
+
+| 端点 | 方法 | 说明 |
+| --- | --- | --- |
+| `/health` | GET | 健康检查，返回 `{"ok": true, ...}` |
+| `/catalog.json` | GET | 完整目录 JSON（featured + 10 分类，含 `verified` 等字段） |
+| `/translate?q=...` | GET | 英文描述翻译，受 `MARKET_TRANSLATE_TOKEN` 与 `MARKET_TRANSLATE_RATE` 约束 |
+| `/mcp` | POST（GET 返回 405） | Streamable-HTTP MCP 端点（JSON-RPC 2.0，协议 2025-03-26），供 Agent 查询插件 |
+| `/llms.txt` | GET | 精简 Markdown 目录（插件名 + 一句话描述 + 分类） |
+| `/llms-full.txt` | GET | 完整 Markdown 目录（下载量/更新时间/verified 标记，分段不超长） |
+| `/openapi.json` | GET | OpenAPI 3.0 描述，覆盖上述全部端点 |
+
+所有端点均带 `Access-Control-Allow-Origin: *` 和 `Cache-Control: no-cache`；
+`/mcp` 的 `Access-Control-Allow-Headers` 为
+`Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID`，
+`OPTIONS` 预检返回 204；`/llms.txt`、`/llms-full.txt`、`/openapi.json` 每次请求从 `catalog.json` 动态生成。
+
+### MCP 端点（POST /mcp）
+
+仅接受 POST，无会话状态，不引入任何第三方依赖；不受 `MARKET_TRANSLATE_RATE`
+与翻译 token 约束，但仍受总线程上限 `_REQUEST_SLOTS`（64）、请求体 1 MiB 上限
+和 15 秒读超时（读取 body 超时返回 HTTP 408 并释放线程槽）约束。
+支持的 JSON-RPC 2.0 方法：`initialize`、`notifications/initialized`（纯通知，
+按 MCP 2025-03-26 Streamable HTTP 返回 **HTTP 202 Accepted 且无 body**）、
+`ping`、`tools/list`、`tools/call`；非法 JSON / 请求 / 方法 / 参数分别返回
+`-32700` / `-32600` / `-32601` / `-32602`。JSON-RPC `id` 仅允许字符串、
+有限数字或 `null`（非法返回 `-32600` 且 `id: null`）。
+**不支持 JSON-RPC batch 数组**：收到数组时返回 `-32600` 并附明确说明，请逐条发送单个请求对象。
+`GET /mcp` 返回 `405 Method Not Allowed` 并带 `Allow: POST, OPTIONS`（不再是 404）。
+
+暴露 3 个工具（`tools/call` 的 `content[0].type = "text"`，`text` 为 JSON 字符串）：
+
+| 工具 | 参数 | 返回 |
+| --- | --- | --- |
+| `search_plugins` | `query`（可选，空格分词全部匹配名称/描述/关键词/分类）、`limit`（默认 20，1–100）、`category`（分类 key 或中英文标签）、`verified_only`（默认 false） | `{query, total, count, plugins}` |
+| `get_plugin` | `name`（必填，包名，大小写不敏感） | 单个插件完整详情（含 `verified`、`curated`、`rating` 等字段）；未找到返回 `-32602` |
+| `get_stats` | 无 | `{featured, categories, updatedAt, pushed_at, verified, stale, staleItems, catalogStale, sources}` |
+
+```bash
+# initialize
+curl -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1.0"}}}'
+
+# tools/list
+curl -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# tools/call: search_plugins
+curl -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_plugins","arguments":{"query":"context","limit":5,"verified_only":false}}}'
+
+# tools/call: get_plugin / get_stats
+curl -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_plugin","arguments":{"name":"dsh-context"}}}'
+curl -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}'
+
+# notifications/initialized：HTTP 202 Accepted，无 body
+curl -i -X POST http://127.0.0.1:<PORT>/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# GET /mcp：405 Method Not Allowed + Allow: POST, OPTIONS
+curl -i http://127.0.0.1:<PORT>/mcp
+```
+
+### verified.json 与人工/社区字段
+
+`<SERVER_DIR>/verified.json` 为可选文件，格式：
+
+```json
+{"version": 1, "updatedAt": "2026-12-23T00:00:00Z", "verified": ["dsh-context", "dsh-mnemon"], "sources": {"curated": "https://github.com/1xjinfeng2/deep-seek/tree/main/registry"}}
+```
+
+`refresh.py` 每次运行都会读取它：**仅当文件存在且解析出非空 `verified` 名单时**，
+才把 `verified` 布尔字段按名单覆盖进 `featured` 与 `categories[].items` 的每个条目
+（不在名单中的为 `false`）。文件缺失、JSON 损坏、`verified` 数组缺失或为空时，
+**保留原有 `item.verified`（不把人工/社区核验批量重置为 `false`）**，且不报错。
+可通过 `MARKET_VERIFIED` 指定其它路径。
+`/mcp` 的 `get_stats` 与 `/llms-full.txt` 会反映 verified 数量。
+本地构建部署包时从 `registry/verified.json` 读取白名单并校验 JSON 结构，
+以 `verified.json.new` 随包附带；`deploy-bundle.sh` 仅在本机没有
+`$DIR/verified.json` 时才写入该副本，不会覆盖服务器上已维护的登记数据。
+
+### refresh.py 刷新参数与快照轮转
+
+```bash
+# 默认：全量抓取 + upsert-only 合并（保留已有条目与人工字段，不删除）
+<PYTHON_BIN> refresh.py
+
+# 增量：按 pushed_at 与最新快照比较，距上次刷新 <1 小时则复用旧条目，减少 npm 429
+<PYTHON_BIN> refresh.py --incremental
+
+# 全量重建：允许移除外网已不存在的条目（仍沿用失败分段的旧数据兜底）
+<PYTHON_BIN> refresh.py --full
+
+# 只校验不写任何文件（不写 catalog、不轮转快照）
+<PYTHON_BIN> refresh.py --dry-run
+```
+
+每次成功写入前，旧 `catalog.json` 会被复制为 `catalog.snapshot-<N>.json`（`<N>` 递增），
+只保留最近 3 份；目录文件损坏或写入失败时可用最新快照回退：
+
+```bash
+ls -1 <SERVER_DIR>/catalog.snapshot-*.json | sort -V | tail -n 1
+cp "$(ls -1 <SERVER_DIR>/catalog.snapshot-*.json | sort -V | tail -n 1)" <SERVER_DIR>/catalog.json
+```
+
+`MARKET_CATALOG` 可覆盖 `catalog.json` 路径（快照与默认 `verified.json` 随其所在目录）。
+失败分段只标记分段级 `stale`（`categories[].stale` / 顶层 `stale`），旧条目原样保留，
+不逐条打 `stale` 也不按 weekly 重排；合并时 `pinned` / `manual` 条目保持原有相对顺序。
+`--incremental` 在 1 小时跳过窗口内若仅因 `verified.json` 或等价格式差异而写盘，
+不刷新 `pushed_at`，避免重置跳过窗口。
 
 ## 环境变量
 
@@ -82,8 +204,10 @@ systemctl status dsh-market --no-pager
 | `MARKET_HOST` | `0.0.0.0` | 监听地址；只供本机使用时设 `127.0.0.1` |
 | `MARKET_TRANSLATE_TOKEN` | 空（不启用） | 设置后 `/translate` 必须带 `Authorization: Bearer <token>`（scheme 大小写不敏感）或 query `token=<token>`，不匹配返回 401；代码仅从环境变量读取，不写入缓存/日志 |
 | `MARKET_TRANSLATE_RATE` | `30` | `/translate` 单 IP 每分钟滑动窗口上限，超限返回 429 并带 `Retry-After`；`0` 表示关闭限流；`/health`、`/catalog.json` 不限 |
+| `MARKET_CATALOG` | `<SERVER_DIR>/catalog.json` | 目录 JSON 路径；快照与默认 `verified.json` 位于同目录 |
+| `MARKET_VERIFIED` | `<catalog 所在目录>/verified.json` | 人工/社区 verified 名单路径 |
 | `REFRESH_TIMEOUT` | `180` | 单轮刷新总时限（秒），超时后未完成的分类沿用旧数据 |
-| `NPM_SEARCH_MIRRORS` | npm 官方 + npmmirror | 逗号分隔的 npm 搜索镜像地址，无需改源码 |
+| `NPM_SEARCH_MIRRORS` | npm 官方 + npmmirror | 逗号分隔的 npm 搜索镜像地址，仅接受不含凭据的 `https://`（含用户名/密码、控制字符或非法主机名的条目告警并跳过），无需改源码 |
 | `WARM_MAX` | `70` | `warmup.py` 每轮最多新翻译的字符串数 |
 
 systemd 中不要把 token 明文写进默认 0644 的 unit 文件（`systemctl cat` 会显示
@@ -115,9 +239,15 @@ systemctl daemon-reload && systemctl restart dsh-market
 ```bash
 curl http://127.0.0.1:<PORT>/health
 curl http://127.0.0.1:<PORT>/catalog.json | head -c 300
+curl http://127.0.0.1:<PORT>/llms.txt | head -n 20
+curl http://127.0.0.1:<PORT>/llms-full.txt | head -n 20
+curl http://127.0.0.1:<PORT>/openapi.json | head -c 300
 curl 'http://127.0.0.1:<PORT>/translate?q=context%20memory'
 # 启用 MARKET_TRANSLATE_TOKEN 后：
 curl -H "Authorization: Bearer <token>" 'http://127.0.0.1:<PORT>/translate?q=context%20memory'
+# MCP initialize（必须带 JSON body，否则 400；完整示例见上文）
+curl -s -X POST http://127.0.0.1:<PORT>/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1.0"}}}'
 ```
 
 公网访问：`http://<PUBLIC_IP>:<PORT>/catalog.json`（需在云安全组放行 `<PORT>`）。
@@ -140,4 +270,8 @@ curl -H "Authorization: Bearer <token>" 'http://127.0.0.1:<PORT>/translate?q=con
   同时按需收紧 `MARKET_TRANSLATE_RATE`；`0` 仅关闭内置限流，不应在无其它限流时用于公网；
 - 反向代理层再加 HTTPS、鉴权、限流与请求大小限制；经反向代理时内置按 IP 限流看到的是代理 IP，
   需在代理层做真实客户端限流；
-- 服务已内置在途 `/translate` 上限（16）与总线程上限（64），超限返回 503，但仍不能替代鉴权。
+- 服务已内置在途 `/translate` 上限（16）与总线程上限（64），超限返回 503，但仍不能替代鉴权；
+- `/mcp`、`/llms.txt`、`/llms-full.txt`、`/openapi.json`、`/health`、`/catalog.json` 均不受
+  `MARKET_TRANSLATE_TOKEN` 与 `MARKET_TRANSLATE_RATE` 约束（仅受总线程上限 64、
+  `/mcp` 请求体 1 MiB 与 15 秒读超时约束），
+  公网开放时请在反向代理层统一做鉴权与限流（MCP 客户端需支持在 POST 中携带相应请求头）。

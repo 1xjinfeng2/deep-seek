@@ -1,0 +1,14 @@
+{
+  "id": "dsh-playwright-browser",
+  "name": "dsh-playwright-browser",
+  "description": "基于 Playwright 的语义化多标签浏览器自动化插件，供 DeepSeek Harness 操作网页。",
+  "category": "browser",
+  "purpose": "browser-automation",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（Clizo1209/dsh-playwright-browser 仓库）",
+  "repository": "https://github.com/Clizo1209/dsh-playwright-browser",
+  "homepage": "https://github.com/Clizo1209/dsh-playwright-browser#readme",
+  "tags": ["browser", "playwright", "automation", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["Clizo1209"]
+}

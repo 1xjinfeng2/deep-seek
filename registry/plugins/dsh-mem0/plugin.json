@@ -1,0 +1,14 @@
+{
+  "id": "dsh-mem0",
+  "name": "dsh-mem0",
+  "description": "Mem0 长期记忆插件：支持托管平台、自托管服务或本地 SQLite 存储，自动召回与写入记忆并提供 token 预算。",
+  "category": "context",
+  "purpose": "memory-recall",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（light-cheng/DSH-Mem0 仓库）",
+  "repository": "https://github.com/light-cheng/DSH-Mem0",
+  "homepage": "https://github.com/light-cheng/DSH-Mem0#readme",
+  "tags": ["memory", "mem0", "sqlite", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["light-cheng"]
+}

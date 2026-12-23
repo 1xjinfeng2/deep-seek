@@ -1,0 +1,14 @@
+{
+  "id": "meow-memory",
+  "name": "meow-memory",
+  "description": "跨会话七层 SQLite 项目记忆：首轮快照注入、关键词命中检索、记忆读写工具与空闲梦境整理。",
+  "category": "context",
+  "purpose": "memory-consolidation",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（Phant0Meow/dsh-meow-memory 仓库）",
+  "repository": "https://github.com/Phant0Meow/dsh-meow-memory",
+  "homepage": "https://github.com/Phant0Meow/dsh-meow-memory#readme",
+  "tags": ["memory", "sqlite", "project", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["Phant0Meow"]
+}

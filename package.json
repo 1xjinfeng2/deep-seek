@@ -19,6 +19,8 @@
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
+    "./registry/verified.json": "./registry/verified.json",
+    "./registry/schema.json": "./registry/schema.json",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json"
   },
@@ -36,6 +38,8 @@
     "lib/client.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "registry/verified.json",
+    "registry/schema.json",
     "icon.svg",
     "docs",
     "README.md",

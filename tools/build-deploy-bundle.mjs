@@ -1,6 +1,8 @@
 // Build a single self-contained shell installer from the server Python sources.
 // Instead of pasting base64 chunks by hand, copy ONE file to the server and run:
 //   bash deploy-bundle.sh [target-dir]   (default /opt/dsh-market)
+// If registry/verified.json exists locally and is valid, it is embedded as an
+// optional file and only installed when the server does not already have one.
 // Run from the plugin root:  node tools/build-deploy-bundle.mjs
 import fs from 'node:fs'
 import path from 'node:path'
@@ -9,12 +11,62 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const srcDir = path.join(root, 'deploy-server')
 const files = ['server.py', 'refresh.py', 'translate.py', 'warmup.py']
+const optionalFiles = ['verified.json']
+const optionalSources = {
+  // Whitelist lives in registry/verified.json (i.e. deploy-server/../registry/verified.json).
+  'verified.json': path.join(srcDir, '..', 'registry', 'verified.json'),
+}
+
+function optionalSource(name) {
+  return optionalSources[name] || path.join(srcDir, name)
+}
+
+const BANNED_VERIFIED = new Set(['dsh-market-pro', 'dsh-xdpool'])
+function validateVerified(src) {
+  const obj = JSON.parse(fs.readFileSync(src, 'utf8'))
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('root must be a JSON object')
+  }
+  if (obj.version !== 1) throw new Error('verified.json version must be 1')
+  if (!Array.isArray(obj.verified)) {
+    throw new Error('missing verified array')
+  }
+  if (!obj.verified.every(n => typeof n === 'string' && n.trim())) {
+    throw new Error('verified must contain non-empty strings')
+  }
+  const banned = obj.verified.filter(n => BANNED_VERIFIED.has(n))
+  if (banned.length) throw new Error('banned verified ids: ' + banned.join(', '))
+  return obj.verified.length
+}
+
+const presentOptional = []
+for (const name of optionalFiles) {
+  const src = optionalSource(name)
+  if (!fs.existsSync(src)) continue
+  try {
+    const count = name === 'verified.json' ? validateVerified(src) : 0
+    if (count) console.log(`verified whitelist: ${count} entries from ${path.relative(root, src)}`)
+    presentOptional.push(name)
+  } catch (err) {
+    console.warn(`skipping invalid optional ${path.relative(root, src)}: ${err.message}`)
+  }
+}
 
 const parts = []
 for (const name of files) {
   const buf = fs.readFileSync(path.join(srcDir, name))
   parts.push(`echo "  ${name}"\nbase64 -d > "${name}" <<'DSH_B64_EOF'\n${buf.toString('base64')}\nDSH_B64_EOF`)
 }
+const optionalParts = []
+for (const name of optionalFiles) {
+  if (!presentOptional.includes(name)) continue
+  const src = optionalSource(name)
+  const buf = fs.readFileSync(src)
+  optionalParts.push(`echo "  ${name} (optional: keeps existing server copy)"\nbase64 -d > "${name}.new" <<'DSH_B64_EOF'\n${buf.toString('base64')}\nDSH_B64_EOF`)
+}
+const conditionalMoves = presentOptional.map(name => (
+  `if [ ! -f "$DIR/${name}" ] && [ -f "$UNPACK_DIR/${name}.new" ]; then mv -f "$UNPACK_DIR/${name}.new" "$DIR/${name}"; fi`
+))
 
 const script = [
   '#!/usr/bin/env bash',
@@ -32,11 +84,13 @@ const script = [
   'trap \'rm -rf "$UNPACK_DIR"\' EXIT',
   'cd "$UNPACK_DIR"',
   ...parts,
+  ...optionalParts,
   'echo "Compiling..."',
   `python3 -m py_compile ${files.join(' ')}`,
   'cd "$DIR"',
   `# Per-file atomic replace after all files unpacked and compiled.`,
   `for f in ${files.join(' ')}; do mv -f "$UNPACK_DIR/$f" "$DIR/$f"; done`,
+  ...conditionalMoves,
   'echo "Refreshing catalog..."',
   'if python3 refresh.py; then',
   '  echo "Refresh result: OK"',
@@ -45,12 +99,12 @@ const script = [
   'fi',
   'PORT="${MARKET_PORT:-8080}"',
   'echo "Done. Start with: MARKET_PORT=$PORT python3 $DIR/server.py"',
-  'echo "Verify: curl http://127.0.0.1:$PORT/health"',
+  `echo "Verify: curl http://127.0.0.1:$PORT/health ; curl http://127.0.0.1:$PORT/llms.txt ; curl -X POST http://127.0.0.1:$PORT/mcp -H 'Content-Type: application/json' -d '{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2025-03-26\\"}}'"`,
   '',
 ].join('\n')
 
 const out = path.join(srcDir, 'deploy-bundle.sh')
 fs.writeFileSync(out, script, { mode: 0o755 })
 const kb = (Buffer.byteLength(script) / 1024).toFixed(1)
-console.log(`deploy bundle: ${out} (${kb} KB, ${files.length} files embedded)`)
+console.log(`deploy bundle: ${out} (${kb} KB, ${files.length} files embedded, ${presentOptional.length} optional)`)
 console.log('server: bash deploy-bundle.sh [target-dir]')

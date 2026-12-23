@@ -1,0 +1,14 @@
+{
+  "id": "dsh-union-search",
+  "name": "dsh-union-search",
+  "description": "联合网络搜索插件：聚合多个免费免密钥与付费专业搜索引擎，提供统一检索入口。",
+  "category": "productivity",
+  "purpose": "union-search",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（drscrewdriver/dsh-union-search 仓库）",
+  "repository": "https://github.com/drscrewdriver/dsh-union-search",
+  "homepage": "https://github.com/drscrewdriver/dsh-union-search#readme",
+  "tags": ["search", "union-search", "engines", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["drscrewdriver"]
+}

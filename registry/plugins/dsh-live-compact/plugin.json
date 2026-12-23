@@ -1,0 +1,14 @@
+{
+  "id": "dsh-live-compact",
+  "name": "dsh-live-compact",
+  "description": "任务运行中就地对最新一轮上下文执行压缩，并保留前缀。",
+  "category": "context",
+  "purpose": "context-compaction",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（Tranquillitatis-Lab/dsh-live-compact 仓库）",
+  "repository": "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
+  "homepage": "https://github.com/Tranquillitatis-Lab/dsh-live-compact#readme",
+  "tags": ["context", "compact", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["Tranquillitatis-Lab"]
+}

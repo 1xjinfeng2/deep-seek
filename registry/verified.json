@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-23T03:00:00Z",
+  "sources": {
+    "curated": "https://github.com/1xjinfeng2/deep-seek/tree/main/dsh-my-market/registry",
+    "npmRegistry": "https://registry.npmjs.org",
+    "communityPr": "https://github.com/1xjinfeng2/deep-seek/pulls"
+  },
+  "verified": [
+    "dsh-better-sidebar",
+    "dsh-context",
+    "dsh-live-compact",
+    "dsh-mem0",
+    "dsh-my-market",
+    "dsh-playwright-browser",
+    "dsh-plugin-langfuse",
+    "dsh-session-recall",
+    "dsh-undo-savepoint",
+    "dsh-union-search",
+    "meow-memory"
+  ]
+}

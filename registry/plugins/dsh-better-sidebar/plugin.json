@@ -1,0 +1,14 @@
+{
+  "id": "dsh-better-sidebar",
+  "name": "dsh-better-sidebar",
+  "description": "为 DeepSeek Harness 提供可深度定制的侧栏与底部工作台，支持一键回退官方标签页。",
+  "category": "ui",
+  "purpose": "sidebar-workbench",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（omdsh-dev/DSH-better-sidebar 仓库）",
+  "repository": "https://github.com/omdsh-dev/DSH-better-sidebar",
+  "homepage": "https://github.com/omdsh-dev/DSH-better-sidebar",
+  "tags": ["sidebar", "workbench", "ui", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["omdsh-dev"]
+}

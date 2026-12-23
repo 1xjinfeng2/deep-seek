@@ -1,0 +1,14 @@
+{
+  "id": "dsh-my-market",
+  "name": "dsh-my-market",
+  "description": "DeepSeek Harness 插件市场：提供对话检索工具与首页 / 发现 / 已安装三页面板，用于发现、查详情、安装与更新插件。",
+  "category": "productivity",
+  "purpose": "plugin-market",
+  "verified": true,
+  "verifiedBy": "维护者核验；本仓库 registry/verified.json 与社区登记清单同步维护",
+  "repository": "https://github.com/1xjinfeng2/deep-seek",
+  "homepage": "https://github.com/1xjinfeng2/deep-seek#readme",
+  "tags": ["market", "plugin", "discover", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["1xjinfeng2"]
+}

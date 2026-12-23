@@ -1,0 +1,14 @@
+{
+  "id": "dsh-undo-savepoint",
+  "name": "dsh-undo-savepoint",
+  "description": "配置快照与撤销 / 重做系统：变更时自动保存快照，支持 WebUI 或对话回退，并可在启动失败时离线恢复。",
+  "category": "productivity",
+  "purpose": "snapshot-rollback",
+  "verified": true,
+  "verifiedBy": "npm registry 元数据核验（lire1131/dsh-undo-savepoint 仓库）",
+  "repository": "https://github.com/lire1131/dsh-undo-savepoint",
+  "homepage": "https://github.com/lire1131/dsh-undo-savepoint",
+  "tags": ["undo", "snapshot", "rollback", "dsh-plugin"],
+  "addedAt": "2026-12-23",
+  "maintainers": ["lire1131"]
+}
