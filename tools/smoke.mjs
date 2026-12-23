@@ -3,11 +3,13 @@
 // registered slot components and walk their tabs / child components.
 // Usage: node tools/smoke.mjs
 //
-// Scope: this is a render smoke, NOT a DOM/browser test. Effects do not run and
-// async fetch results never settle; seeded localStorage cache and non-empty
-// Remote mocks provide data so card / text components render. It verifies that
-// load/factory/apply + slot rendering + tab switching do not throw and that the
-// three main views and their helper components are reached.
+// Scope: this is a render smoke, NOT a DOM/browser test. Synchronous effect
+// callbacks are executed and their state updates are rendered once more;
+// async fetch/Remote results are drained via microtask settling, with seeded
+// localStorage cache and non-empty Remote mocks providing data so card / text
+// components render. It verifies that load/factory/apply + slot rendering +
+// tab switching do not throw and that the three main views and their helper
+// components are reached.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,8 +24,8 @@ const code = fs.readFileSync(path.join(root, 'lib/client.js'), 'utf8')
 // minimal on purpose: if the client calls any of those, the smoke test fails
 // the same way the real host does (which is what caused a black screen once).
 // useState keeps hook slots per component function (like React), so clicking a
-// tab button's onClick can be observed on the next render pass; useEffect is a
-// no-op (no DOM / async effects in this smoke).
+// tab button's onClick can be observed on the next render pass; useEffect
+// callbacks are collected and run synchronously inside renderPass (see below).
 let currentComp = null
 let hookIdx = 0
 let effectSink = null
@@ -80,7 +82,12 @@ const browser = {
   crypto: { randomUUID: () => 'id-' + Math.random() },
   location: { href: '' },
 }
-const documentStub = { createElement: () => ({ style: {}, appendChild() {}, remove() {} }), body: { appendChild() {}, removeChild() {} }, querySelector: () => null }
+const documentStub = {
+  createElement: () => ({ style: {}, appendChild() {}, remove() {} }),
+  body: { appendChild() {}, removeChild() {} },
+  querySelector: () => null,
+  getElementById: () => null,
+}
 
 const registered = []
 const disposers = []
@@ -147,7 +154,7 @@ try {
 
 // Render one slot component tree with per-component hook state. Collects
 // rendered function-component names and element props (for tab discovery).
-function renderPass(comp, props) {
+function renderPass(comp, props, runEffects = true) {
   hookIdx = 0
   const seen = new Set()
   const names = new Set([comp.name || 'anon'])
@@ -161,19 +168,27 @@ function renderPass(comp, props) {
     let el
     const effs = []
     currentComp = fn
-    effectSink = effs
+    effectSink = runEffects ? effs : null
     hookIdx = 0
     try { el = fn(p || {}) }
     catch (e) { errors.push((fn.name || 'anon') + ': ' + e.message); effectSink = null; currentComp = prev; return }
     effectSink = null
-    // Run synchronous effects (e.g. reading the localStorage cache) and render
-    // once more so their state updates are visible; async fetches are ignored.
-    for (const eff of effs) { try { eff() } catch {} }
-    if (effs.length) {
-      currentComp = fn
-      hookIdx = 0
-      try { el = fn(p || {}) }
-      catch (e) { errors.push((fn.name || 'anon') + ': ' + e.message); currentComp = prev; return }
+    if (runEffects) {
+      // Run synchronous effects (e.g. reading the localStorage cache) and render
+      // once more so their state updates are visible; async fetches settle later.
+      for (const eff of effs) {
+        try { eff() }
+        catch (e) {
+          console.log('  EFFECT ' + (fn.name || 'anon') + ' FAILED: ' + e.stack)
+          errors.push((fn.name || 'anon') + ' effect: ' + e.message)
+        }
+      }
+      if (effs.length) {
+        currentComp = fn
+        hookIdx = 0
+        try { el = fn(p || {}) }
+        catch (e) { errors.push((fn.name || 'anon') + ': ' + e.message); currentComp = prev; return }
+      }
     }
     currentComp = prev
     walk(el, depth + 1)
@@ -190,6 +205,24 @@ function renderPass(comp, props) {
   return { names, elements, errors }
 }
 
+// Let pending async mock promises (e.g. InstalledView.load -> listBundles)
+// settle between render passes, so effects' state updates are observable.
+async function settle() {
+  for (let i = 0; i < 4; i++) await Promise.resolve()
+}
+async function renderSettled(comp, props) {
+  const first = renderPass(comp, props)
+  await settle()
+  // Render the settled state directly, without re-running effects (which would
+  // kick off another async load and overwrite the tree with 'loading').
+  const second = renderPass(comp, props, false)
+  return {
+    names: new Set([...first.names, ...second.names]),
+    elements: [...first.elements, ...second.elements],
+    errors: [...first.errors, ...second.errors],
+  }
+}
+
 if (factory) {
   try {
     const def = factory(requireShim)
@@ -202,7 +235,7 @@ if (factory) {
         const coveredNames = new Set()
         const coveredClasses = new Set()
         for (const r of registered) {
-          let pass = renderPass(r.comp, {})
+          let pass = await renderSettled(r.comp, {})
           pass.errors.forEach(e => failed.push('render(' + (r.name || 'slot') + '): ' + e))
           pass.names.forEach(n => coveredNames.add(n))
           pass.elements.forEach(e => { if (typeof e.props?.className === 'string') e.props.className.split(/\s+/).forEach(c => coveredClasses.add(c)) })
@@ -214,7 +247,7 @@ if (factory) {
           for (let i = 0; i < tabs.length; i++) {
             try {
               tabs[i].props.onClick()
-              const next = renderPass(r.comp, {})
+              const next = await renderSettled(r.comp, {})
               next.errors.forEach(e => failed.push('render(' + (r.name || 'slot') + ') tab#' + i + ': ' + e))
               next.names.forEach(n => coveredNames.add(n))
               next.elements.forEach(e => { if (typeof e.props?.className === 'string') e.props.className.split(/\s+/).forEach(c => coveredClasses.add(c)) })
@@ -233,8 +266,13 @@ if (factory) {
           if (!coveredNames.has(helper)) { console.log('  MISSING HELPER: ' + helper); failed.push('missing helper: ' + helper) }
           else console.log('  HELPER ' + helper + ': ok')
         }
+        const requiredMarkers = ['dsmm-grid', 'dsmm-cat-grid', 'dsmm-instcard', 'dsmm-clamp']
+        for (const marker of requiredMarkers) {
+          if (!coveredClasses.has(marker)) { console.log('  MISSING MARKER: ' + marker); failed.push('missing marker: ' + marker) }
+          else console.log('  MARKER ' + marker + ': ok')
+        }
         console.log('  covered components: ' + [...coveredNames].join(', '))
-        console.log('  covered class markers: ' + ['dsmm-grid', 'dsmm-cat-grid', 'dsmm-instcard', 'dsmm-clamp'].filter(c => coveredClasses.has(c)).join(', '))
+        console.log('  covered class markers: ' + requiredMarkers.filter(c => coveredClasses.has(c)).join(', '))
         if (typeof dispose === 'function') dispose()
         console.log('DISPOSE: ok')
         if (failed.length) { console.log('SMOKE FAILED: ' + failed.length + ' issue(s): ' + failed.join(' | ')); process.exitCode = 1 }

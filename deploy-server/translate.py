@@ -13,6 +13,8 @@ Concurrency:
     requests; network calls here never hold the cache lock.
   * A cross-process file lock protects every load -> modify -> save cycle, so
     server.py and warmup.py (different processes) cannot lose each other's keys.
+    The lock file is never unlinked: all contenders wait on the same inode, so
+    stale-lock handling cannot fork the inode and break mutual exclusion.
   * Per-key single-flight dedupes concurrent misses inside one process.
 """
 import contextlib
@@ -58,6 +60,7 @@ _ERROR_MARKERS = (
 _THREAD_LOCK = threading.RLock()
 _INFLIGHT = {}
 _INFLIGHT_GUARD = threading.Lock()
+_LOCK_FD = None  # one persistent fd per process; never close/reopen on every acquire
 
 
 class CacheCorruptError(RuntimeError):
@@ -90,13 +93,38 @@ def _release_fd(fd):
 def _pid_alive(pid):
     if pid <= 0:
         return False
+    if os.name == "nt":
+        # Windows has no os.kill(pid, 0) liveness probe (it would terminate the
+        # process); query the process handle with stdlib ctypes instead.
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k32.OpenProcess.restype = ctypes.c_void_p
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+            k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            k32.GetExitCodeProcess.restype = ctypes.c_int
+            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                # ERROR_ACCESS_DENIED means the process exists but is protected.
+                return ctypes.get_last_error() == 5
+            try:
+                code = ctypes.c_uint32()
+                if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return True
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return True  # cannot tell on Windows: don't declare stale
     if hasattr(os, "kill"):
         try:
             os.kill(pid, 0)
             return True
         except OSError as ex:
             return getattr(ex, "errno", None) == 1  # EPERM means alive
-    return True  # cannot tell on Windows: don't declare stale
+    return True  # cannot tell: don't declare stale
 
 
 def _lock_is_stale():
@@ -105,11 +133,53 @@ def _lock_is_stale():
         age = time.time() - LOCK_FILE.stat().st_mtime
         if age < _STALE_LOCK_SECONDS:
             return False
-        content = LOCK_FILE.read_text("utf-8", "replace").strip()
-        pid = int(content.split()[0])
-        return not _pid_alive(pid)
+        pid = _read_lock_owner()
+        return pid is not None and not _pid_alive(pid)
     except Exception:
         return False
+
+
+def _read_lock_owner():
+    """Read owner pid from the unlocked tail of LOCK_FILE (offset 1+).
+
+    Windows msvcrt locks byte 0 of the file, which also blocks other processes
+    from reading that byte; keeping the pid/timestamp from offset 1 onward lets
+    contenders inspect the owner without touching the locked byte.
+    """
+    fd = os.open(str(LOCK_FILE), os.O_RDONLY)
+    try:
+        os.lseek(fd, 1, os.SEEK_SET)
+        raw = os.read(fd, 256).decode("utf-8", "replace")
+        m = re.match(r"\s*(\d+)", raw)
+        if m:
+            return int(m.group(1))
+        if os.name != "nt":  # legacy lock file with pid starting at offset 0
+            os.lseek(fd, 0, os.SEEK_SET)
+            raw0 = os.read(fd, 256).decode("utf-8", "replace")
+            m = re.match(r"\s*(\d+)", raw0)
+            if m:
+                return int(m.group(1))
+    finally:
+        os.close(fd)
+    return None
+
+
+def _get_lock_fd():
+    """Open the lock file once per process so all contenders use one inode/fd."""
+    global _LOCK_FD
+    if _LOCK_FD is None:
+        _LOCK_FD = os.open(str(LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o644)
+    return _LOCK_FD
+
+
+def _reset_lock_fd():
+    global _LOCK_FD
+    if _LOCK_FD is not None:
+        try:
+            os.close(_LOCK_FD)
+        except OSError:
+            pass
+        _LOCK_FD = None
 
 
 @contextlib.contextmanager
@@ -117,49 +187,70 @@ def cache_lock(timeout=_LOCK_TIMEOUT):
     """Cross-process exclusive lock around cache load -> modify -> save.
 
     Uses the same lock file from server.py and warmup.py. Retries with a short
-    sleep until timeout; breaks one stale (abandoned) lock file if detectable.
+    sleep until timeout. Stale detection (dead owner pid + old mtime) runs inside
+    the retry loop as a diagnostic, NOT by unlinking the lock file: on POSIX
+    flock and Windows msvcrt the OS releases the lock as soon as the owner's fd
+    closes (even on SIGKILL), so an abandoned owner needs no "break". Unlinking
+    + reopening could give two processes locks on different inodes and destroy
+    mutual exclusion; we therefore always wait on the same inode and fail with
+    TimeoutError if a lock is genuinely stuck.
     """
     with _THREAD_LOCK:
-        fd = os.open(str(LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o644)
+        fd = _get_lock_fd()
         acquired = False
-        broke_stale = False
-        try:
-            deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    _acquire_fd(fd)
-                    acquired = True
-                    break
-                except (BlockingIOError, OSError):
-                    if time.monotonic() >= deadline:
-                        if not broke_stale and _lock_is_stale():
-                            broke_stale = True
-                            try:
-                                LOCK_FILE.unlink()
-                            except OSError:
-                                pass
-                            fd = os.open(str(LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o644)
-                            deadline = time.monotonic() + min(timeout, 2.0)
-                            continue
-                        raise TimeoutError("translation cache lock busy")
-                    time.sleep(0.05)
-            # Record owner pid + timestamp to make stale detection possible.
+        stale_reported = False
+        next_stale_check = 0.0
+        deadline = time.monotonic() + timeout
+        while True:
             try:
-                os.ftruncate(fd, 0)
-                os.lseek(fd, 0, os.SEEK_SET)
-                os.write(fd, ("%d %.0f\n" % (os.getpid(), time.time())).encode("ascii"))
-            except OSError:
-                pass
+                _acquire_fd(fd)
+            except (BlockingIOError, OSError):
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("translation cache lock busy")
+                # Check for a stale owner early (throttled) instead of only
+                # once at timeout; still wait on the same inode.
+                if now >= next_stale_check:
+                    next_stale_check = now + 0.5
+                    if _lock_is_stale() and not stale_reported:
+                        stale_reported = True
+                        print("translation cache lock appears abandoned (dead owner); "
+                              "waiting on the same inode", file=sys.stderr)
+                time.sleep(0.05)
+                continue
+            # Guard against external replacement of the lock file: if our fd
+            # is no longer the same inode, rebind to the current inode (we
+            # never unlink the lock file ourselves).
             try:
-                yield
-            finally:
-                if acquired:
+                held = os.fstat(fd)
+                cur = LOCK_FILE.stat()
+                if (held.st_dev, held.st_ino) != (cur.st_dev, cur.st_ino):
                     _release_fd(fd)
-        finally:
-            try:
-                os.close(fd)
+                    _reset_lock_fd()
+                    fd = _get_lock_fd()
+                    continue
             except OSError:
                 pass
+            acquired = True
+            break
+        # Byte 0 is the lock sentinel (the byte Windows msvcrt locks); owner
+        # pid + timestamp live from byte 1 on so contenders can read them.
+        # Never truncate here: keeping byte 0 present guarantees a valid
+        # byte range for msvcrt's LK_UNLCK.
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, b"x")
+            os.lseek(fd, 1, os.SEEK_SET)
+            os.write(fd, ("%d %.0f\n" % (os.getpid(), time.time())).encode("ascii"))
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if acquired:
+                _release_fd(fd)
+        # The fd stays open for the lifetime of this process (closed by the OS
+        # on exit), avoiding close/reopen lock races on Windows.
 
 
 def _backup_corrupt(reason):

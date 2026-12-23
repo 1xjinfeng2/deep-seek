@@ -646,8 +646,6 @@ window.__ModuleLoader__.load({
       }, [])
       return v
     }
-    // market-pro activeHeatScore: log10-weighted downloads + stars with a
-    // power-law time decay on pushedAt, so old popular plugins don't dominate.
     const DAY = 86400000
     function heatScore(p, now) {
       const dl = Math.max(0, Number(p.weekly) || 0)
@@ -1093,13 +1091,20 @@ window.__ModuleLoader__.load({
       return h('span', { className, title: title || out }, out)
     }
 
+    // Per-factory random prefix so HMR's two DOM trees never share clamp ids.
+    const CLAMP_PREFIX = 'dsmm-clamp-' + Math.random().toString(36).slice(2, 8) + '-'
+    let clampSeq = 0
     // ClampText: measure real overflow; only then make it focusable with a full-text
     // tooltip (native title). Avoids noisy title on every card (market-pro approach).
     function ClampText({ text, className, lines = 2 }) {
       const ref = useRef(null)
+      const [meta] = useState(() => ({ id: CLAMP_PREFIX + (++clampSeq), node: null }))
       const [clipped, setClipped] = useState(false)
       useEffect(() => {
-        const el = ref.current
+        // The精简 host runtime may not backfill object DOM refs; prefer ref.current,
+        // then the callback ref, then the stable id as a last resort.
+        const el = ref.current || meta.node
+          || ((typeof document !== 'undefined' && typeof document?.getElementById === 'function') ? document.getElementById(meta.id) : null)
         if (!el) return
         const check = () => {
           const overH = el.scrollHeight - el.clientHeight > 2
@@ -1112,7 +1117,9 @@ window.__ModuleLoader__.load({
         return () => { if (ro) ro.disconnect() }
       }, [text])
       return h('div', {
-        ref, className: (className || '') + ' dsmm-clamp',
+        id: meta.id, 'data-dsmm-clamp': meta.id,
+        ref: node => { ref.current = node; meta.node = node },
+        className: (className || '') + ' dsmm-clamp',
         style: { display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
         tabIndex: clipped ? 0 : void 0,
         title: clipped ? (typeof text === 'string' ? text : '') : void 0,
@@ -1318,7 +1325,7 @@ window.__ModuleLoader__.load({
             })
         })
           .catch(ex => { if (alive) { setErr(String(ex?.message ?? ex)); if (!cached) setStatus('error'); else setStatus('done') } })
-        return () => { alive = false }
+        return () => { alive = false; ++loadGenRef.current }
       }, [reloadKey])
       const max = Math.max(1, ...items.map(p => p.weekly))
       const favs = favOnly ? items.filter(p => isFavorite(p.name)) : items
@@ -1328,7 +1335,8 @@ window.__ModuleLoader__.load({
         ? new Date(catalogCache.updatedAt).toLocaleString() + (catalogCache.stale ? t.staleCached : '') : ''
       return h('div', null,
         h('div', { className: 'dsmm-heading-row' },
-          h('h2', { className: 'dsmm-page-title' }, t.homeTitle, h('span', { className: 'dsmm-version', title: versionLabel() }, versionLabel())),
+          // Version is shown once in the MarketPage top bar; keep only a tooltip here.
+          h('h2', { className: 'dsmm-page-title', title: versionLabel() }, t.homeTitle),
           h('div', { className: 'dsmm-heading-actions' },
             h('span', { className: 'dsmm-src' }, src),
             h('button', { className: 'dsmm-sort-btn' + (favOnly ? ' on' : ''), 'aria-pressed': favOnly ? 'true' : 'false', onClick: () => setFavOnly(v => !v) }, '★ ' + t.favorites))),
@@ -1490,22 +1498,26 @@ window.__ModuleLoader__.load({
       const [removeBusy, setRemoveBusy] = useState('')   // progress text
       const [removeStopLabel, setRemoveStopLabel] = useState(false)
       const removeStopRef = useRef(false)   // ref so the running loop sees the stop flag
+      const removeBusyRef = useRef(false)   // ref-level guard against double-confirm uninstall
       const [removeResults, setRemoveResults] = useState(null)
       // Host's b.update flag is often stale/over-broad (version-range specs make
       // it report "updatable" even when npm latest == installed). Cross-check
       // with a real checkUpdates pass so the badge matches the update dialog.
       const [realUpdatable, setRealUpdatable] = useState(null)   // null = not checked yet
+      const loadGenRef = useRef(0)          // ignore stale listBundles responses on reload
 
       async function load() {
+        const gen = ++loadGenRef.current
         const face = faceRef
-        if (!face) { setErr('Host face unavailable'); setStatus('error'); return }
+        if (!face) { setErr(isEn() ? 'Host face unavailable' : '宿主接口不可用'); setStatus('error'); return }
         setStatus('loading'); setErr(''); setInlineErr('')
         try {
           const ans = await face.listBundles()
+          if (gen !== loadGenRef.current) return
           if (!ans.ok) throw new Error(ans.error?.message || 'remote error')
           setBundles(ans.value.filter(b => b.installed))
           setStatus('done')
-        } catch (ex) { setErr(String(ex?.message ?? ex)); setStatus('error') }
+        } catch (ex) { if (gen === loadGenRef.current) { setErr(String(ex?.message ?? ex)); setStatus('error') } }
       }
       useEffect(() => {
         let alive = true
@@ -1544,6 +1556,9 @@ window.__ModuleLoader__.load({
 
       // Batch uninstall: self last, stoppable, failures skipped, result summary.
       async function applyBatchRemove() {
+        if (removeBusyRef.current) return
+        removeBusyRef.current = true
+        try {
         const face = faceRef
         setRemoveConfirm(false)
         const names = Object.keys(selected).filter(n => selected[n])
@@ -1570,6 +1585,7 @@ window.__ModuleLoader__.load({
         // Tell the parent to refresh installedNames so market cards stop showing
         // "installed" for packages just removed here.
         try { onChanged && onChanged() } catch {}
+        } finally { removeBusyRef.current = false }
       }
 
       const shown = bundles.filter(b => {
@@ -1682,6 +1698,8 @@ window.__ModuleLoader__.load({
       const [catalogEpoch, setCatalogEpoch] = useState(0)
       const searchReqRef = useRef(0)
       const detailReqRef = useRef(0)
+      const installInflightRef = useRef(false)
+      const updateInflightRef = useRef(false)
 
       // Cross-tab settings edits must invalidate caches immediately, not wait 30 min.
       useEffect(() => {
@@ -1744,31 +1762,35 @@ window.__ModuleLoader__.load({
       // market-pro style batch update: progress = done/failed/remaining, stoppable,
       // keeps failed items for retry. Results are shown with a summary.
       async function applyUpdatePlan(planArg) {
+        if (updateInflightRef.current) return
         // Guard: React passes the click Event as the first arg when used directly
         // as onClick. Only accept an explicit array; otherwise use the current plan.
         const arg = Array.isArray(planArg) ? planArg : updatePlan
         const plan = (arg || []).filter(p => p.name !== '__error__' && p.name !== '__info__')
         if (!plan.length) { setUpdatePlan(null); return }
+        updateInflightRef.current = true
         setUpdatePlan(null)
-        updateStopRef.current = false; setUpdateStopLabel(false)
-        const results = []
-        for (let i = 0; i < plan.length; i++) {
-          if (updateStopRef.current) { results.push({ ...plan[i], skipped: true }); continue }
-          const p = plan[i]
-          const done = results.filter(r => r.ok).length
-          const failed = results.filter(r => r.ok === false).length
-          const remaining = plan.length - i
-          setUpdateBusy(t.batchProgress.replace('{done}', done).replace('{failed}', failed).replace('{remaining}', remaining) + ` · ${p.name} (${p.from} → ${p.to})`)
-          try { results.push(await faceRef.updateOne(p)) }
-          catch (ex) { results.push({ name: p.name, from: p.from, to: p.to, ok: false, reason: errorText(ex) }) }
-        }
-        setUpdateBusy(''); setUpdateResults(results)
-        // Refresh the installed list so versions and "updatable" flags reflect reality.
-        if (results.some(r => r.ok || r.actuallyAt)) setInstalledReloadKey(k => k + 1)
-        const okN = results.filter(r => r.ok).length, failN = results.filter(r => r.ok === false).length
-        setToast({ ok: failN === 0,
-          msg: t.updateSummary.replace('{total}', plan.length).replace('{succeeded}', okN).replace('{failed}', failN) +
-            (results.some(r => r.unverified) ? ' — ' + t.unverified : '') })
+        try {
+          updateStopRef.current = false; setUpdateStopLabel(false)
+          const results = []
+          for (let i = 0; i < plan.length; i++) {
+            if (updateStopRef.current) { results.push({ ...plan[i], skipped: true }); continue }
+            const p = plan[i]
+            const done = results.filter(r => r.ok).length
+            const failed = results.filter(r => r.ok === false).length
+            const remaining = plan.length - i
+            setUpdateBusy(t.batchProgress.replace('{done}', done).replace('{failed}', failed).replace('{remaining}', remaining) + ` · ${p.name} (${p.from} → ${p.to})`)
+            try { results.push(await faceRef.updateOne(p)) }
+            catch (ex) { results.push({ name: p.name, from: p.from, to: p.to, ok: false, reason: errorText(ex) }) }
+          }
+          setUpdateBusy(''); setUpdateResults(results)
+          // Refresh the installed list so versions and "updatable" flags reflect reality.
+          if (results.some(r => r.ok || r.actuallyAt)) setInstalledReloadKey(k => k + 1)
+          const okN = results.filter(r => r.ok).length, failN = results.filter(r => r.ok === false).length
+          setToast({ ok: failN === 0,
+            msg: t.updateSummary.replace('{total}', plan.length).replace('{succeeded}', okN).replace('{failed}', failN) +
+              (results.some(r => r.unverified) ? ' — ' + t.unverified : '') })
+        } finally { updateInflightRef.current = false }
       }
 
       async function doSearch(e) {
@@ -1796,6 +1818,7 @@ window.__ModuleLoader__.load({
           if (searchDshOnly) list = list.filter(isDshRelated)
           list.sort((a, b) => b.weekly - a.weekly)
           const shown = list.slice(0, 120)
+          if (id !== searchReqRef.current) return
           setItems(shown); setSearchStatus('done'); writeCache(LS, ck, shown)
         } catch (ex) { if (id === searchReqRef.current) { setErr(String(ex?.message ?? ex)); setSearchStatus(cached && cached.length ? 'done' : 'error') } }
         finally { if (id === searchReqRef.current) setSearching(false) }
@@ -1901,21 +1924,23 @@ window.__ModuleLoader__.load({
       }
 
       async function confirmInstall() {
+        if (installInflightRef.current) return
         const face = faceRef
         if (installStage) return
         const name = installTarget
         if (!face || !name) return
-        // market-pro: honor the chosen install target/version; blank version = latest
-        const ver = (installVersion || '').trim().replace(/^v/i, '')
-        const spec = ver ? `${name}@${ver}` : name
-        setInstallTarget(null)
-        const requestId = face.newId()
-        setInstallReq({ id: requestId, name: spec })
-        setInstallPendingBuilds(null)
-        setInstallStage(t.installStageCheck)
-        // Try to follow host progress events; fall back to stage text below.
+        installInflightRef.current = true
         let off = () => {}
         try {
+          // market-pro: honor the chosen install target/version; blank version = latest
+          const ver = (installVersion || '').trim().replace(/^v/i, '')
+          const spec = ver ? `${name}@${ver}` : name
+          setInstallTarget(null)
+          const requestId = face.newId()
+          setInstallReq({ id: requestId, name: spec })
+          setInstallPendingBuilds(null)
+          setInstallStage(t.installStageCheck)
+          // Try to follow host progress events; fall back to stage text below.
           off = face.onInstallState(ev => {
             const ph = ev && (ev.step || ev.phase || ev.stage)
             if (ph) setInstallStage(`${t.installingStage} ${name} — ${ph}`)
@@ -1937,7 +1962,7 @@ window.__ModuleLoader__.load({
             }
           }
         } catch (ex) { setToast({ ok: false, msg: `${t.installFail}: ${errorText(ex)} — ${t.undoTip}` }) }
-        finally { off(); setInstallReq(null); setInstallStage('') }
+        finally { off(); setInstallReq(null); setInstallStage(''); installInflightRef.current = false }
       }
 
       async function cancelInstall() {
@@ -1962,7 +1987,7 @@ window.__ModuleLoader__.load({
         body = h('div', null,
           // Only show the outer back button for search results; the detail view has its own.
           !detail && !detailLoading && h('div', { className: 'dsmm-result-bar' },
-            h('button', { className: 'dsmm-btn secondary', onClick: () => { setSearchStatus('idle'); setItems([]) } }, '← ' + t.back)),
+            h('button', { className: 'dsmm-btn secondary', onClick: () => { clearPendingLoads(); setSearchStatus('idle'); setItems([]); setErr('') } }, '← ' + t.back)),
           h(DetailView, { detail, detailLoading, t, onBack: closeDetail, onInstall: installPlugin,
             installed: detail && isInstalled(detail.name) }),
           !detail && !detailLoading && (searchStatus === 'error'
@@ -2081,7 +2106,7 @@ window.__ModuleLoader__.load({
           onSaved && onSaved(v)
           onClose()
         } catch (ex) {
-          onSaved && onSaved(null, 'save failed: ' + String(ex?.message || ex))
+          onSaved && onSaved(null, (isEn() ? 'Save failed: ' : '保存失败：') + String(ex?.message || ex))
         }
       }
       return h('div', { className: 'dsmm-confirm', role: 'dialog' },
@@ -2171,6 +2196,26 @@ window.__ModuleLoader__.load({
         const pb = String(b || '').split('-')[0].replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0)
         for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false }
         return false
+      }
+      // Normalize semver-ish versions for equality: strip leading v and +build,
+      // pad core to 3 segments (1.2 == 1.2.0), and keep the full prerelease
+      // suffix (so 1.2.3-rc-1 != 1.2.3-rc-2 and 1.2.3-rc.1 != 1.2.3).
+      function normalizeVersion(v) {
+        const s = String(v || '').trim().replace(/^v/i, '').split('+')[0]
+        const i = s.indexOf('-')
+        const core = i < 0 ? s : s.slice(0, i)
+        const pre = i < 0 ? '' : s.slice(i + 1)
+        if (!/^\d+(?:\.\d+){0,2}$/.test(core)) return ''
+        const parts = core.split('.').map(n => parseInt(n, 10) || 0)
+        while (parts.length < 3) parts.push(0)
+        return parts.join('.') + (pre ? '-' + pre : '')
+      }
+      function sameVersion(a, b) {
+        const sa = String(a || ''), sb = String(b || '')
+        if (!sa || !sb) return false
+        if (sa === sb) return true
+        const na = normalizeVersion(sa), nb = normalizeVersion(sb)
+        return !!(na && nb && na === nb)
       }
       function pickDefaultUpdateChoice(list, allowPre) {
         return list.find(x => !x.blocked && !x.deprecated && (allowPre || !x.prerelease))
@@ -2291,11 +2336,13 @@ window.__ModuleLoader__.load({
               } catch {}
             }
             // A claimed "applied" that didn't actually move the version is a failure.
-            const reallyApplied = changed && (!verify || verify === p.to)
+            const reallyApplied = changed && (!verify || sameVersion(verify, p.to))
             const unverified = changed && !verify
             const reason = !changed ? (errMsg || (res.application ? `application=${res.application}` : 'update did not apply'))
               : unverified ? STR[isEn() ? 'en' : 'zh'].unverified
-              : (!reallyApplied ? `version still ${verify || p.from} (expected ${p.to})` : '')
+              : (!reallyApplied ? (isEn()
+                ? `version still ${verify || p.from} (expected ${p.to})`
+                : `版本仍是 ${verify || p.from}（期望 ${p.to}）`) : '')
             return { name: p.name,
               ok: reallyApplied,
               unverified,

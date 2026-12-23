@@ -111,6 +111,9 @@ const PURE_INLINE = pure.trim()
 
 // --- 3. client body: replace BUILTIN_TR decl and inject pure functions ---
 let client = read('src/client.js')
+// Normalize EOLs to LF so line-boundary scans behave identically on CRLF
+// checkouts (Windows) and LF-only clones (Linux/macOS/CI).
+client = client.replace(/\r\n/g, '\n')
 
 // 3a. Replace the BUILTIN_TR object literal (brace-matched) with the data-driven decl.
 function replaceBraced(src, marker, replacement) {
@@ -135,17 +138,20 @@ function removeFunction(src, name) {
   if (open < 0) throw new Error(`removeFunction(${name}): unbalanced braces (no opening brace)`)
   const end = matchingClose(src, open, '{', '}')
   if (end < 0) throw new Error(`removeFunction(${name}): unbalanced braces (no closing brace)`)
-  // remove preceding comment lines that document this function (contiguous // lines right above)
+  // Remove preceding comment lines that document this function (contiguous //
+  // lines right above), scanning backwards with j strictly decreasing.
   let removeStart = m.index
   const lineStart = src.lastIndexOf('\n', m.index) + 1
-  const before = src.slice(0, lineStart)
-  const commentLines = before.match(/[ \t]*\/\/.*\n/g)
-  if (commentLines) {
-    let j = before.length
-    let cnt = 0
-    while (j > 0 && /[ \t]*\/\/.*\n$/.test(before.slice(0, j))) { j = before.lastIndexOf('\n', j - 1) + 1; cnt++ }
-    if (cnt > 0 && cnt <= 6) removeStart = j
+  let j = lineStart
+  let cnt = 0
+  while (j > 0) {
+    const prevStart = src.lastIndexOf('\n', j - 2) + 1
+    if (!/^[ \t]*\/\//.test(src.slice(prevStart, j - 1))) break
+    j = prevStart // strictly less than j, so this loop always terminates
+    cnt++
+    if (cnt > 6) break
   }
+  if (cnt > 0 && cnt <= 6) removeStart = j
   return src.slice(0, removeStart) + src.slice(end)
 }
 
@@ -155,11 +161,13 @@ function removeConst(src, name, bracket) {
   if (!m) throw new Error(`removeConst(${name}): NOT_FOUND in src/client.js`)
   if (!bracket) {
     // m.index points at the leading newline captured by constDeclRe, so search
-    // for the line end strictly after the matched declaration prefix.
+    // for the line end strictly after the matched declaration prefix; keep the
+    // previous line's newline by deleting from lineStart (= m.index + 1).
     const start = m.index + m[0].length
     const end = src.indexOf('\n', start)
     if (end < 0) throw new Error(`removeConst(${name}): no line end`)
-    return src.slice(0, m.index) + src.slice(end + 1)
+    const lineStart = m.index + 1
+    return src.slice(0, lineStart) + src.slice(end + 1)
   }
   const openCh = bracket
   const closeCh = bracket === '[' ? ']' : bracket === '{' ? '}' : ')'

@@ -25,6 +25,7 @@ deploy-server/UPDATE_SERVER_SCRIPTS_SAFE.sh
 
 # 构建前备份 / 旧缓存 / 构建报告（非源码）
 lib/client.prebuild.js
+lib/client.js
 lib/i18n-cache.js
 tools/build-report.txt
 

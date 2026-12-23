@@ -8,10 +8,12 @@ from `package.json` (see `tools/build.mjs`).
 ## [Unreleased] (0.2.1 候选)
 
 ### Fixed
-- 全面审查修复：构建链、Client / Host / 服务端逻辑与文档一致性（版本号与日期由主 agent 统一填写）。
+- 全面审查修复：构建链、Client / Host / 服务端逻辑与文档一致性。
 - 构建链 `tools/build.mjs`：从 `src/pure.js` 的 export 清单自动推导去重列表；替换 / 去重失败或括号不闭合立即抛错，不再静默写出损坏产物；注入锚点校验唯一性；产物末尾执行 `node --check`；构建时间标注 UTC。
-- 测试 `tools/test-logic.mjs` / `tools/smoke.mjs`：补齐纯函数分支覆盖与构建产物契约测试；smoke 遍历三个标签页并注入非空 mock 数据，覆盖 HomeView / DiscoverView / InstalledView 与卡片组件。
-- 文档与元数据：`README.md`、`CHANGELOG.md`、`locale/{zh,en}.json` 与 0.2.0 实际行为对齐，补充 Host 环境变量、信任边界与翻译隐私说明。
+- 构建链审查修复：`removeFunction` 注释剥离改为逐行向前扫描且 `j` 严格递减，并把 client 全文 EOL 规范化为 `\n`，消除 LF-only clone / CI 下 prepack 挂死；`removeConst` 标量分支保留上一行换行，避免 LF-only 下把紧邻的 `EmptyState` 定义并入注释行；LF-only 与 CRLF 均通过构建、`node --check` 与 `EmptyState` 保留检查。
+- 测试 `tools/test-logic.mjs` / `tools/test-host.mjs` / `tools/smoke.mjs`：补齐纯函数分支覆盖与构建产物契约测试；新增 25 项 Host 单测；smoke 遍历三个标签页并注入非空 mock 数据，覆盖 HomeView / DiscoverView / InstalledView 与卡片组件，effect 异常计入 failed 并打印，补齐 `document.getElementById` stub，将 `dsmm-instcard` 列为必需 marker。
+- 本轮 10 项改进：版本号去重、`ClampText` ref 兜底、`sameVersion` 规范化、Host 工具 `timeoutMs` 显式声明、Host 25 项单测、跨进程锁加固、翻译端点限流与可选 token、`prepack` + `.gitignore` 构建产物不入库、`DISCUSSION.md` 历史标注、Host 环境变量校验与重试预算对齐。
+- 文档与元数据：`README.md`（clone 后构建前提、测试与 smoke 命令）、`CHANGELOG.md`、`DISCUSSION.md`、`locale/{zh,en}.json` 与 0.2.0 实际行为对齐，补充 Host 环境变量、信任边界与翻译隐私说明。
 
 ## [0.2.0] - 2026-12-22
 

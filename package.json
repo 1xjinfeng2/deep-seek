@@ -47,5 +47,12 @@
   ],
   "engines": {
     "dsh": ">=0.3.0-rc.2 <0.4.0"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "build:deploy": "node tools/build-deploy-bundle.mjs",
+    "test": "node --test tools/test-logic.mjs tools/test-host.mjs",
+    "smoke": "node tools/smoke.mjs",
+    "prepack": "node tools/build.mjs"
   }
 }

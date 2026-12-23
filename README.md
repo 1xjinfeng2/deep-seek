@@ -14,7 +14,7 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 | 工具 | 作用 |
 | --- | --- |
 | `my_market_search(query, size, dshOnly)` | 搜索 npm registry 上的真实 DSH 插件，默认过滤 DSH 生态、按周下载量排序 |
-| `my_market_detail(name)` | 查包的最新版本详情：许可证、主页、仓库、关键词、Node / DSH 版本要求、发布时间 |
+| `my_market_detail(name)` | 查包的最新版本详情：许可证、主页、仓库、关键词、Node / DSH 版本要求（发布时间未获取，/latest 不含该字段） |
 | `my_market_install(name)` | 核验包并返回安全安装步骤（不静默安装，给出确切包名与版本） |
 | `my_market_github(query, limit)` | 在 GitHub 搜 DSH 相关仓库，按 star 排序 |
 
@@ -41,6 +41,11 @@ plugin_manager install_bundle  target=<本目录绝对路径>
 
 安装会修改 profile 与锁文件；配置已由 `dsh-undo-savepoint` 自动快照，改错了随时可撤销 / 回退。
 
+**git clone 后的构建前提**：`lib/client.js` 被 `.gitignore` 忽略，仓库里没有该产物。
+clone 后需先在仓库根目录执行 `node tools/build.mjs` 生成，或直接安装 npm 包
+（`prepack` 会在打包时自动生成产物）。注意 `npm install <git-url>` 不会触发 `prepack`，
+同样需要先手动构建。
+
 ## 配置
 
 插件设置（齿轮按钮）里可填两项，**都留空即可正常使用**：
@@ -66,13 +71,16 @@ Host 工具（Agent 侧）另支持 3 个可选环境变量覆盖公共 API 端�
 
 ```
 node tools/build.mjs          # 把 src/pure.js + i18n/translations.json + src/client.js 合成 lib/client.js
-node --test tools/test-logic.mjs   # 纯逻辑单测与构建产物契约测试
+node --test tools/test-logic.mjs tools/test-host.mjs   # 纯逻辑 / Host 单测与构建产物契约测试（等价于 npm test）
+npm run smoke                 # 无头渲染冒烟测试（等价于 node tools/smoke.mjs）
 node --check lib/client.js
 node --check lib/index.js     # Host 层不参与构建，直接编辑
 ```
 
 **从仓库源码构建**：npm 包仅包含 `lib/`、locale 等运行时产物，**不含 `src/` 与 `tools/`**；
 要重新构建必须检出仓库源码，在仓库根目录执行上述命令。
+仓库不跟踪构建产物 `lib/client.js`（构建前提见「安装」节）；`npm install <git-url>`
+不触发 `prepack`，同样需先手动构建。
 
 构建会把 `package.json` 的版本号、git commit 与构建日期（UTC）注入产物，界面标题显示真实的
 `v<version> · <build> UTC · <commit>`，不再出现写死的 `v2`。
@@ -83,7 +91,7 @@ node --check lib/index.js     # Host 层不参与构建，直接编辑
 本地生成一键部署包（仅仓库源码可用，npm 发布包不含 `tools/`）：
 
 ```
-node tools/build-deploy-bundle.mjs
+node tools/build-deploy-bundle.mjs   # 仅仓库源码可用，npm 发布包不含 tools/
 ```
 
 把生成的 `deploy-server/deploy-bundle.sh` 传到服务器执行一条命令即可解包 Python 文件、
