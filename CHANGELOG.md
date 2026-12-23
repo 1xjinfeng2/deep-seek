@@ -5,7 +5,7 @@ All notable changes to dsh-my-market are documented here. Format follows
 Semantic Versioning. The version shown in the UI is injected at build time
 from `package.json` (see `tools/build.mjs`).
 
-## [Unreleased] (0.2.1 候选)
+## [0.3.0] - 2026-12-23
 
 ### Added
 - verified 徽章：依据构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、服务器目录与可信仓库来源标记插件；verified 表示社区 / 维护者核验，并非官方认证。
