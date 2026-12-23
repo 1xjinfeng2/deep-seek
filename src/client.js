@@ -13,7 +13,12 @@ window.__ModuleLoader__.load({
     // Wrap useEffect so a throwing effect can't bubble to the Host error boundary
     // (which would blank the whole main slot as data-slot-error). Log for diagnosis.
     const useEffect = (fn, deps) => React.useEffect(() => {
-      try { return fn() }
+      try {
+        const c = fn()
+        return typeof c === 'function' ? () => {
+          try { c() } catch (e) { console.error('dsh-my-market cleanup error:', (e && e.stack) || String(e)) }
+        } : undefined
+      }
       catch (e) { console.error('dsh-my-market effect error:', (e && e.stack) || String(e)) }
     }, deps)
     // DSH's精简 React runtime only exposes createElement/useState/useEffect — no
@@ -44,11 +49,16 @@ window.__ModuleLoader__.load({
     let catalogCache = null   // { featured, categories, updatedAt, stale? } | null
     let catalogGen = 0        // generation guard: ignore out-of-order loads
     let catalogInFlight = null // dedupe concurrent loads only (never blocks TTL refresh)
+    // Null-prototype so keys like 'constructor'/'toString' can't collide with Object.prototype.
+    const TR_CACHE = Object.create(null)
+    const TR_INFLIGHT = new Map()
     const CATALOG_TTL = 30 * 60 * 1000  // 30 min: a cached catalog is fresh enough
     function resetCatalog() {
       catalogCache = null; catalogInFlight = null; catalogGen++
       // A server/index change invalidates every derived cache; leaving them for
       // up to 30 min would let old data override the new source.
+      try { for (const k of Object.keys(TR_CACHE)) delete TR_CACHE[k] } catch {}
+      TR_INFLIGHT.clear()
       try {
         const doomed = []
         for (let i = 0; i < (localStorage.length || 0); i++) {
@@ -66,12 +76,12 @@ window.__ModuleLoader__.load({
     function loadCatalog(force) {
       const base = getCatalogBase()
       // fresh cache within TTL -> reuse without a network hit (unless forced)
-      if (!force && catalogCache && isFresh(catalogCache)) return Promise.resolve(catalogCache)
+      if (!force && catalogCache && !catalogCache.stale && isFresh(catalogCache)) return Promise.resolve(catalogCache)
       // Deduplicate only a genuinely in-flight request for the same server.
       // NOTE: never reuse a finished load here — that made the 30-min TTL a no-op
       // (an expired cache was returned forever until settings changed).
       if (!force && catalogInFlight && catalogInFlight.base === base) return catalogInFlight.promise
-      if (!base) return Promise.resolve(catalogCache || null)
+      if (!base) return Promise.resolve(null)
       const gen = ++catalogGen
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
       const timer = ctl ? setTimeout(() => ctl.abort(), 3000) : null
@@ -100,7 +110,9 @@ window.__ModuleLoader__.load({
                 items: Array.isArray(c.items) ? c.items.filter(p => p && typeof p === 'object' && typeof p.name === 'string' && p.name) : [],
               }
             })
-            catalogCache = { ...j, featured: v.featured, categories, stale: false }
+            // Respect the server's stale flag: partial refreshes reuse old
+            // sections and must not be presented as fully fresh data.
+            catalogCache = { ...j, featured: v.featured, categories, stale: Boolean(j && j.stale) }
             return catalogCache
           }
           return catalogCache
@@ -127,8 +139,20 @@ window.__ModuleLoader__.load({
     function getSources() {
       try { return (localStorage.getItem(SOURCES_KEY) || '').split(/\r?\n/).map(s => s.trim()).filter(s => /^https?:\/\//i.test(s)) } catch { return [] }
     }
-    let indexCache = null, indexGen = 0
-    function resetIndexes() { indexCache = null; indexGen++ }
+    // Only clean http(s) URLs may ever reach an href / img src (blocks javascript:,
+    // credentials and control characters from bad indexes).
+    function safeUrl(u) {
+      const s = typeof u === 'string' ? u.trim() : ''
+      if (!s || s.length > 2048 || /[\r\n\t\0-\x1f]/.test(s)) return ''
+      try {
+        const parsed = new URL(s)
+        if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) return ''
+        return s
+      } catch { return '' }
+    }
+    let indexCache = null, indexCacheAt = 0, indexGen = 0, indexInFlight = null
+    const INDEX_TTL = 30 * 60 * 1000
+    function resetIndexes() { indexCache = null; indexCacheAt = 0; indexGen++; indexInFlight = null }
     function normalizeIndexItem(x) {
       if (!x || typeof x !== 'object') return null
       const name = x.packageName || x.name || x.fullName || ''
@@ -137,7 +161,7 @@ window.__ModuleLoader__.load({
       const target = Array.isArray(info?.targets) ? info.targets[0] : null
       const install = target?.install || x.install || ''
       const owner = x.owner || String(x.fullName || '').split('/')[0]
-      const repoUrl = x.url || (owner ? `https://github.com/${owner}/${x.name || ''}` : '')
+      const repoUrl = safeUrl(x.url) || (owner ? `https://github.com/${owner}/${x.name || ''}` : '')
       return {
         name, version: x.version || '',
         description: String(x.description || x.descriptionEn || '').slice(0, 300),
@@ -146,17 +170,19 @@ window.__ModuleLoader__.load({
         pushedAt: x.pushedAt || '',
         updated: x.pushedAt || '',
         category: x.categoryZh || x.categoryEn || x.category || '',
-        npmUrl: x.npmUrl || `https://www.npmjs.com/package/${name}`,
-        avatar: x.icon || x.avatar || (owner ? `https://github.com/${owner}.png?size=80` : ''),
+        npmUrl: safeUrl(x.npmUrl) || `https://www.npmjs.com/package/${name}`,
+        avatar: safeUrl(x.icon) || safeUrl(x.avatar) || (owner ? `https://github.com/${owner}.png?size=80` : ''),
         install, dshEngine: target?.dshEngine || '',
         source: 'index',
       }
     }
     function loadExtraIndexes(force) {
       const urls = getSources()
-      const gen = ++indexGen
-      if (!force && indexCache) return Promise.resolve(indexCache)
+      if (!force && indexCache && Date.now() - indexCacheAt < INDEX_TTL) return Promise.resolve(indexCache)
       if (!urls.length) return Promise.resolve([])
+      const key = urls.join('\n')
+      if (!force && indexInFlight && indexInFlight.key === key) return indexInFlight.promise
+      const gen = ++indexGen
       const jobs = urls.map(async u => {
         const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
         const timer = ctl ? setTimeout(() => ctl.abort(), 8000) : null
@@ -169,13 +195,15 @@ window.__ModuleLoader__.load({
         } catch { return [] }
         finally { if (timer) clearTimeout(timer) }
       })
-      return Promise.all(jobs).then(groups => {
+      const promise = Promise.all(jobs).then(groups => {
         const merged = []
         const seen = new Set()
         for (const g of groups) for (const p of g) { if (!seen.has(p.name)) { seen.add(p.name); merged.push(p) } }
-        if (gen === indexGen) indexCache = merged
+        if (gen === indexGen) { indexCache = merged; indexCacheAt = Date.now() }
         return merged
-      })
+      }).finally(() => { if (indexInFlight && indexInFlight.gen === gen) indexInFlight = null })
+      indexInFlight = { gen, key, promise }
+      return promise
     }
 
     // Discover categories: each maps to a keyword query against the DSH-tagged plugin set.
@@ -198,7 +226,7 @@ window.__ModuleLoader__.load({
         searchPh: '搜索 DSH 插件，如 dsh-context / browser / mcp', search: '搜索', searching: '搜索中…',
         empty: '输入关键词开始搜索插件。', noResult: '没有找到匹配的插件。', error: '加载失败：',
         weekly: '周下载', weeklyShort: '周下载', open: '打开 npm ↗', detail: '详情', back: '返回', license: '许可证',
-        hint: '数据来自插件市场服务器（不可用时自动降级公开源）',
+        hint: '默认直接读取 npm 公开源；配置插件市场服务器后优先使用，不可用时自动降级',
         homeTitle: '热门精选', homeSub: '从 npm 上筛选的 100 个高频 DSH 插件，按实时周下载量排序',
         hot: '热门', curated: '精选',
         discoverTitle: '按用途发现插件', discoverSub: '选择一个分类，浏览该用途下的 DSH 插件',
@@ -232,6 +260,7 @@ window.__ModuleLoader__.load({
         serverSaved: '服务器地址已保存', serverNeedReload: '设置已保存，重新打开市场即可生效',
         batchRemove: '批量卸载', batchRemoveTitle: '卸载选中插件', batchRemoveWarn: '将逐个卸载所选插件（等同 dsh plugin remove，会修改 profile 与锁文件，已自动快照可回退）。市场自身排到最后卸载。',
         batchRemoveSelfNote: '（市场自身，最后卸载）', removeDone: '卸载完成', removed: '已卸载', removeFail: '卸载失败',
+        batchRemoveConfirmBtn: '确认卸载',
         stopAfterCurrent: '当前完成后停止', stopping: '正在停止…', noSelection: '请先勾选要卸载的插件',
         selectAll: '全选', selectNone: '取消全选', skipped: '已跳过',
         loadConnect: '连接数据源…', loadDownload: '下载插件列表…', loadIndex: '筛选整理中…', loadSlow: '数据较多，仍在整理…',
@@ -244,13 +273,14 @@ window.__ModuleLoader__.load({
         crashRetry: '重试', crashCopy: '复制诊断信息', crashCopied: '已复制', crashCopyFailed: '复制失败，请手动选择', diagnostic: '诊断信息',
         sources: '数据源', addSource: '添加索引源', sourceHint: '可选：添加第三方插件索引（每行一个 URL），与 npm 结果合并。留空则只用默认源。',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: '索引源已保存', sourcesTip: '第三方索引需支持跨域(CORS)，不可达时自动跳过。',
+        staleCached: '（缓存，服务器暂不可达）', dshOnly: '仅 DSH', unverified: '已应用但未能复核版本',
       },
       en: {
         tabDiscover: 'Discover', home: 'Home', discover: 'Discover', installed: 'Installed',
         searchPh: 'Search DSH plugins, e.g. dsh-context / browser / mcp', search: 'Search', searching: 'Searching…',
         empty: 'Type a keyword to discover plugins.', noResult: 'No plugins matched.', error: 'Load failed: ',
         weekly: 'weekly downloads', weeklyShort: 'wk', open: 'Open on npm ↗', detail: 'Details', back: 'Back', license: 'License',
-        hint: 'From the market server (falls back to the public registry if unavailable)',
+        hint: 'From the public npm registry by default; a configured market server is used first when available',
         homeTitle: 'Popular picks', homeSub: '100 high-traffic DSH plugins filtered from npm, sorted by live weekly downloads',
         hot: 'Popular', curated: 'Curated',
         discoverTitle: 'Discover by purpose', discoverSub: 'Pick a category to browse DSH plugins for that purpose',
@@ -284,6 +314,7 @@ window.__ModuleLoader__.load({
         serverSaved: 'Server saved', serverNeedReload: 'Saved. Reopen the market to apply.',
         batchRemove: 'Batch uninstall', batchRemoveTitle: 'Uninstall selected', batchRemoveWarn: 'Each selected plugin will be removed (like dsh plugin remove; changes the profile & lockfile, auto-snapshotted for rollback). This market itself is removed last.',
         batchRemoveSelfNote: '(this market, removed last)', removeDone: 'Uninstall complete', removed: 'Removed', removeFail: 'Uninstall failed',
+        batchRemoveConfirmBtn: 'Confirm uninstall',
         stopAfterCurrent: 'Stop after current', stopping: 'Stopping…', noSelection: 'Select plugins to uninstall first',
         selectAll: 'Select all', selectNone: 'Clear', skipped: 'Skipped',
         loadConnect: 'Connecting to source…', loadDownload: 'Downloading plugin list…', loadIndex: 'Filtering & sorting…', loadSlow: 'Large dataset, still organizing…',
@@ -296,6 +327,7 @@ window.__ModuleLoader__.load({
         crashRetry: 'Retry', crashCopy: 'Copy diagnostic', crashCopied: 'Copied', crashCopyFailed: 'Copy failed, select manually', diagnostic: 'Diagnostic',
         sources: 'Data sources', addSource: 'Add index', sourceHint: 'Optional: add third-party plugin indexes (one URL per line), merged with npm results. Empty = default sources only.',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: 'Indexes saved', sourcesTip: 'Third-party indexes need CORS; unreachable ones are skipped.',
+        staleCached: ' (cached, server unreachable)', dshOnly: 'DSH only', unverified: 'Applied but version could not be verified',
       },
     }
 
@@ -978,13 +1010,30 @@ window.__ModuleLoader__.load({
 
     // Translation order: 1) built-in bundled cache (instant, offline, zero quota)
     // 2) optional server /translate  3) direct MyMemory. Chinese UI only.
-    const TR_CACHE = {}
+    function htmlUnescape(s) {
+      if (typeof s !== 'string' || s.indexOf('&') < 0) return s
+      const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
+      return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, ent) => {
+        const k = ent.toLowerCase()
+        if (k.charAt(0) === '#') {
+          const n = parseInt(k.charAt(1) === 'x' ? k.slice(2) : k.slice(1), k.charAt(1) === 'x' ? 16 : 10)
+          return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m
+        }
+        return Object.prototype.hasOwnProperty.call(named, k) ? named[k] : m
+      })
+    }
     function looksEnglish(s) {
       return typeof s === 'string' && /[A-Za-z]{3}/.test(s) && !/[\u4e00-\u9fff]/.test(s)
     }
     async function translateText(s) {
       if (!looksEnglish(s)) return s
       if (TR_CACHE[s] !== undefined) return TR_CACHE[s]
+      if (TR_INFLIGHT.has(s)) return TR_INFLIGHT.get(s)
+      const p = doTranslate(s).finally(() => { TR_INFLIGHT.delete(s) })
+      TR_INFLIGHT.set(s, p)
+      return p
+    }
+    async function doTranslate(s) {
       const short = s.slice(0, 500)
       // 0) built-in bundled translation (md5 of source, offline & quota-free)
       const bi = BUILTIN_TR[md5hex(short)]
@@ -999,9 +1048,10 @@ window.__ModuleLoader__.load({
             { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
           if (r.ok) {
             const j = await r.json()
-            if (typeof j?.text === 'string' && j.text && looksEnglish(j.text) === false) {
-              TR_CACHE[s] = j.text
-              return j.text
+            const val = typeof j?.text === 'string' ? htmlUnescape(j.text) : ''
+            if (val && !looksEnglish(val)) {
+              TR_CACHE[s] = val
+              return val
             }
           }
         } catch {}
@@ -1010,12 +1060,17 @@ window.__ModuleLoader__.load({
       // 2) direct MyMemory fallback (may be quota-limited)
       try {
         const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(short)}&langpair=en|zh-CN`
-        const r = await fetch(url)
-        const j = await r.json()
-        const out = j?.responseData?.translatedText
-        const val = (typeof out === 'string' && out && !/^MYMEMORY WARNING/i.test(out)) ? out : s
-        TR_CACHE[s] = val
-        return val
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
+        const timer = ctl ? setTimeout(() => ctl.abort(), 8000) : null
+        try {
+          const r = await fetch(url, { signal: ctl ? ctl.signal : undefined })
+          const j = await r.json()
+          const out = j?.responseData?.translatedText
+          const val = (typeof out === 'string' && out && !/^MYMEMORY WARNING/i.test(out)) ? htmlUnescape(out) : s
+          // Never cache a failed/fallback result — that would freeze a quota error forever.
+          if (val !== s && !looksEnglish(val)) TR_CACHE[s] = val
+          return val
+        } finally { if (timer) clearTimeout(timer) }
       } catch { return s }
     }
     async function translateMany(arr) {
@@ -1073,7 +1128,7 @@ window.__ModuleLoader__.load({
     }
     function ghAvatar(repoUrl) {
       const m = String(repoUrl || '').match(/github\.com[\/:]([^\/]+)\//i)
-      return m ? `https://github.com/${m[1]}.png?size=80` : ''
+      return m && /^[A-Za-z0-9_.-]+$/.test(m[1]) ? `https://github.com/${m[1]}.png?size=80` : ''
     }
     function mapObj(o) {
       const p = o.package || {}, links = p.links || {}
@@ -1081,7 +1136,7 @@ window.__ModuleLoader__.load({
         name: p.name || '', version: p.version || '',
         description: (p.description || '').slice(0, 300),
         weekly: o.downloads?.weekly || 0,
-        npmUrl: links.npm || `https://www.npmjs.com/package/${p.name || ''}`,
+        npmUrl: safeUrl(links.npm) || `https://www.npmjs.com/package/${p.name || ''}`,
         avatar: ghAvatar(links.repository) || ghAvatar(p.repository?.url),
         updated: p.date || '',
       }
@@ -1136,8 +1191,9 @@ window.__ModuleLoader__.load({
         desc && h(ClampText, { text: desc, className: 'dsmm-feat-desc', lines: 2 }),
         // foot: detail + repo + install
         h('div', { className: 'dsmm-feat-foot' },
-          h('a', { className: 'dsmm-link', onClick: () => onDetail(p.name) }, t.detail),
-          h('a', { className: 'dsmm-link', href: p.npmUrl, target: '_blank', rel: 'noreferrer' }, t.open),
+          h('button', { className: 'dsmm-link', type: 'button', style: { border: 0, background: 'transparent', padding: 0, font: 'inherit' },
+            onClick: () => onDetail(p.name) }, t.detail),
+          safeUrl(p.npmUrl) && h('a', { className: 'dsmm-link', href: safeUrl(p.npmUrl), target: '_blank', rel: 'noreferrer' }, t.open),
           h('span', { className: 'dsmm-spacer' }),
           installed
             ? h('span', { className: 'dsmm-installed', title: t.viewInstalled }, '✓ ' + t.installed)
@@ -1201,7 +1257,7 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'dsmd-name' }, detail.name, h('span', { className: 'dsmm-ver' }, '@' + detail.version)),
             h('p', { className: 'dsmd-sub' }, h(AutoText, { text: detail.ghDesc || detail.description || '' })),
             detail.keywords && detail.keywords.length
-              ? h('div', { className: 'dsmd-tags' }, detail.keywords.map(k => h('span', { className: 'dsmd-tag', key: k }, h(AutoText, { text: k }))))
+              ? h('div', { className: 'dsmd-tags' }, Array.from(new Set(detail.keywords)).map(k => h('span', { className: 'dsmd-tag', key: k }, h(AutoText, { text: k }))))
               : null),
           installed
             ? h('span', { className: 'dsmm-installed', title: t.viewInstalled }, '✓ ' + t.installed)
@@ -1210,8 +1266,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsmd-facts' },
           h('div', { className: 'dsmd-fact' }, h('b', null, t.license), h('span', null, detail.license || '—')),
           detail.node && h('div', { className: 'dsmd-fact' }, h('b', null, 'Node'), h('span', null, detail.node)),
-          detail.homepage && h('div', { className: 'dsmd-fact' }, h('b', null, 'Homepage'),
-            h('span', null, h('a', { className: 'dsmm-link', href: detail.homepage, target: '_blank', rel: 'noreferrer' }, detail.homepage.replace(/^https?:\/\//, '').slice(0, 32) + ' ↗'))),
+          safeUrl(detail.homepage) && h('div', { className: 'dsmd-fact' }, h('b', null, 'Homepage'),
+            h('span', null, h('a', { className: 'dsmm-link', href: safeUrl(detail.homepage), target: '_blank', rel: 'noreferrer' }, safeUrl(detail.homepage).replace(/^https?:\/\//, '').slice(0, 32) + ' ↗'))),
           h('div', { className: 'dsmd-fact' }, h('b', null, 'npm'),
             h('span', null, h('a', { className: 'dsmm-link', href: `https://www.npmjs.com/package/${detail.name}`, target: '_blank', rel: 'noreferrer' }, t.open)))),
         // README
@@ -1269,7 +1325,7 @@ window.__ModuleLoader__.load({
       const shown = sortItems(favs, sort)
       const src = fromServer ? t.sourceServer : t.sourcePublic
       const updated = fromServer && catalogCache && catalogCache.updatedAt
-        ? new Date(catalogCache.updatedAt).toLocaleString() + (catalogCache.stale ? '（缓存，服务器暂不可达）' : '') : ''
+        ? new Date(catalogCache.updatedAt).toLocaleString() + (catalogCache.stale ? t.staleCached : '') : ''
       return h('div', null,
         h('div', { className: 'dsmm-heading-row' },
           h('h2', { className: 'dsmm-page-title' }, t.homeTitle, h('span', { className: 'dsmm-version', title: versionLabel() }, versionLabel())),
@@ -1351,13 +1407,19 @@ window.__ModuleLoader__.load({
         run(`${DSH_SEARCH} ${cat.q || ''}`, cat)
       }
       function back() { setActive(null); setItems([]); setStatus('idle'); setUseCat(false) }
-      useEffect(() => { if (!catalogTried) loadCatalog().then(() => force(n => n + 1)) }, [])
+      useEffect(() => {
+        let alive = true
+        loadCatalog().then(() => { if (alive) force(n => n + 1) })
+        return () => { alive = false }
+      }, [])
 
       if (!active) return h('div', null,
         h('h2', { className: 'dsmm-page-title' }, t.discoverTitle),
         h('p', { className: 'dsmm-home-sub' }, t.discoverSub),
         h('div', { className: 'dsmm-cat-grid' }, cats.map(c =>
-          h('div', { className: 'dsmm-cat-card', key: c.key, onClick: () => pick(c) },
+          h('div', { className: 'dsmm-cat-card', key: c.key, role: 'button', tabIndex: 0,
+            onClick: () => pick(c),
+            onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c) } } },
             h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : c.zh),
             h('div', { className: 'dsmm-cat-card-sub' },
               c.q || (isEn() ? 'Browse all' : '点击查看全部 →'))))))
@@ -1419,6 +1481,7 @@ window.__ModuleLoader__.load({
       const [bundles, setBundles] = useState([])
       const [status, setStatus] = useState('loading')
       const [err, setErr] = useState('')
+      const [inlineErr, setInlineErr] = useState('')
       const [busyName, setBusyName] = useState('')
       const [instQ, setInstQ] = useState('')
       const [instFilter, setInstFilter] = useState('all')
@@ -1436,7 +1499,7 @@ window.__ModuleLoader__.load({
       async function load() {
         const face = faceRef
         if (!face) { setErr('Host face unavailable'); setStatus('error'); return }
-        setStatus('loading'); setErr('')
+        setStatus('loading'); setErr(''); setInlineErr('')
         try {
           const ans = await face.listBundles()
           if (!ans.ok) throw new Error(ans.error?.message || 'remote error')
@@ -1458,7 +1521,7 @@ window.__ModuleLoader__.load({
               if (alive) setRealUpdatable(new Set((plan || []).map(p => p.name)))
             }).catch(ex => {
               // Do not hide a failed check: show the reason and mark reconciliation done.
-              if (alive) { setRealUpdatable(new Set()); setErr((t.checkUpdatesFailed || '检查更新失败') + ': ' + errorText(ex)) }
+              if (alive) { setRealUpdatable(new Set()); setInlineErr((t.checkUpdatesFailed || '检查更新失败') + ': ' + errorText(ex)) }
             })
           } else if (alive) setRealUpdatable(new Set())
         })
@@ -1469,12 +1532,13 @@ window.__ModuleLoader__.load({
         const face = faceRef
         if (!face || busyName) return
         setBusyName(b.name)
+        setInlineErr('')
         try {
           const r = await face.setEnabled(b.name, !b.enabled)
           const res = unwrapChange(r)
           if (res.ok) await load()
-          else setErr(res.error || (res.application ? `application=${res.application}` : t.failed))
-        } catch (ex) { setErr(errorText(ex)) }
+          else setInlineErr(res.error || (res.application ? `application=${res.application}` : t.failed))
+        } catch (ex) { setInlineErr(errorText(ex)) }
         finally { setBusyName('') }
       }
 
@@ -1483,7 +1547,7 @@ window.__ModuleLoader__.load({
         const face = faceRef
         setRemoveConfirm(false)
         const names = Object.keys(selected).filter(n => selected[n])
-        if (!names.length) { setErr(t.noSelection); return }
+        if (!names.length) { setInlineErr(t.noSelection); return }
         // self (this market) goes last so the UI stays alive until the end
         names.sort((a, b) => (a === 'dsh-my-market' ? 1 : 0) - (b === 'dsh-my-market' ? 1 : 0))
         removeStopRef.current = false
@@ -1532,6 +1596,7 @@ window.__ModuleLoader__.load({
               disabled: !!removeBusy || status === 'loading' }, t.batchRemove),
             h('button', { className: 'dsmm-btn', onClick: onUpdateAll, disabled: updateBusy || status === 'loading' },
               updateBusy ? t.updating : '↻ ' + t.updateAll))),
+        inlineErr && h('div', { className: 'dsmm-toast bad', role: 'alert' }, inlineErr),
         status === 'loading' ? h(StageProgress, { t })
           : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
           : shown.length === 0 ? h(EmptyState, { icon: instFilter === 'updatable' && realUpdatable === null ? '⏳' : (instFilter === 'updatable' ? '✅' : '📭'),
@@ -1575,7 +1640,7 @@ window.__ModuleLoader__.load({
             h('button', { className: 'dsmm-btn secondary', onClick: () => setSelected({}) }, t.selectNone),
             h('button', { className: 'dsmm-btn', onClick: applyBatchRemove,
               disabled: Object.keys(selected).filter(n => selected[n]).length === 0 },
-              `${t.confirmInstallBtn} (${Object.keys(selected).filter(n => selected[n]).length})`),
+              `${t.batchRemoveConfirmBtn} (${Object.keys(selected).filter(n => selected[n]).length})`),
             h('button', { className: 'dsmm-btn secondary', onClick: () => setRemoveConfirm(false) }, t.cancel))),
         removeResults && h('div', { className: 'dsmm-detail' },
           h('h3', null, t.removeDone),
@@ -1614,7 +1679,25 @@ window.__ModuleLoader__.load({
       const [searchDshOnly, setSearchDshOnly] = useState(true)
       const [searchVisible, setSearchVisible] = useState(60)
       const [installedNames, setInstalledNames] = useState(null)  // Set of installed package names; null = not loaded yet
-      const reqRef = useRef(0)
+      const [catalogEpoch, setCatalogEpoch] = useState(0)
+      const searchReqRef = useRef(0)
+      const detailReqRef = useRef(0)
+
+      // Cross-tab settings edits must invalidate caches immediately, not wait 30 min.
+      useEffect(() => {
+        const onStorage = e => {
+          if (e && (e.key === SERVER_KEY || e.key === SOURCES_KEY)) {
+            resetCatalog(); resetIndexes(); clearPendingLoads(); setCatalogEpoch(n => n + 1)
+          }
+        }
+        try { window.addEventListener('storage', onStorage) } catch {}
+        return () => { try { window.removeEventListener('storage', onStorage) } catch {} }
+      }, [])
+      // Invalidate in-flight loads and clear both loading flags on tab switch / back.
+      function clearPendingLoads() {
+        ++searchReqRef.current; ++detailReqRef.current
+        setSearching(false); setDetailLoading(false)
+      }
 
       // Load installed package names so market cards can be marked "installed"
       // and never offer a second install. Fails silently (public-only mode).
@@ -1684,14 +1767,15 @@ window.__ModuleLoader__.load({
         if (results.some(r => r.ok || r.actuallyAt)) setInstalledReloadKey(k => k + 1)
         const okN = results.filter(r => r.ok).length, failN = results.filter(r => r.ok === false).length
         setToast({ ok: failN === 0,
-          msg: t.updateSummary.replace('{total}', plan.length).replace('{succeeded}', okN).replace('{failed}', failN) })
+          msg: t.updateSummary.replace('{total}', plan.length).replace('{succeeded}', okN).replace('{failed}', failN) +
+            (results.some(r => r.unverified) ? ' — ' + t.unverified : '') })
       }
 
       async function doSearch(e) {
         if (e) e.preventDefault()
         const term = q.trim()
         if (!term) return
-        const id = ++reqRef.current
+        const id = ++searchReqRef.current
         const LS = typeof localStorage !== 'undefined' ? localStorage : null
         const ck = 'search:' + term + ':' + (searchDshOnly ? '1' : '0')
         const cached = readCache(LS, ck, 30 * 60 * 1000)
@@ -1702,7 +1786,7 @@ window.__ModuleLoader__.load({
           // Fetch a wide page then filter to the DSH ecosystem (npm's size-25 page
           // was mostly noise); cap to 250 per registry limit.
           const objs = await fetchNpm(term, 250)
-          if (id !== reqRef.current) return
+          if (id !== searchReqRef.current) return
           let list = objs.map(mapObj).filter(p => p.name)
           try {
             const extra = await loadExtraIndexes()
@@ -1713,16 +1797,19 @@ window.__ModuleLoader__.load({
           list.sort((a, b) => b.weekly - a.weekly)
           const shown = list.slice(0, 120)
           setItems(shown); setSearchStatus('done'); writeCache(LS, ck, shown)
-        } catch (ex) { if (id === reqRef.current) { setErr(String(ex?.message ?? ex)); setSearchStatus(cached && cached.length ? 'done' : 'error') } }
-        finally { if (id === reqRef.current) setSearching(false) }
+        } catch (ex) { if (id === searchReqRef.current) { setErr(String(ex?.message ?? ex)); setSearchStatus(cached && cached.length ? 'done' : 'error') } }
+        finally { if (id === searchReqRef.current) setSearching(false) }
       }
       // Leave detail: restore the exact view we came from instead of jumping home.
       function closeDetail() {
         const o = detailOrigin
         const top = scrollRef.current
+        clearPendingLoads()
         setDetail(null); setDetailOrigin(null)
         if (o) {
-          setTab(o.tab); setSearchStatus(o.searchStatus); setItems(o.items)
+          // clearPendingLoads invalidates any in-flight search, so never restore
+          // 'loading' without an active request — that would freeze the old list.
+          setTab(o.tab); setSearchStatus(o.searchStatus === 'loading' ? 'idle' : o.searchStatus); setItems(o.items)
           setQ(o.q); setSearchVisible(o.searchVisible)
         } else { setSearchStatus('idle'); setItems([]) }
         // Restore scroll AFTER the list re-renders (double rAF for safety).
@@ -1732,7 +1819,7 @@ window.__ModuleLoader__.load({
         } catch { setTimeout(restore, 0) }
       }
       async function openDetail(name) {
-        const detailId = ++reqRef.current
+        const detailId = ++detailReqRef.current
         // Remember exactly where we came from so "back" restores it (not the home tab).
         // Include the scroll position: data restore alone puts the list back at row 1.
         try { scrollRef.current = document.querySelector('.dsmm-page-scroll')?.scrollTop || 0 } catch { scrollRef.current = 0 }
@@ -1742,11 +1829,11 @@ window.__ModuleLoader__.load({
         try {
           // npm metadata (keywords, license, links) — fast, authoritative.
           const res = await fetch(`${DETAIL}/${encodeURIComponent(name)}/latest`, { headers: { accept: 'application/json' } })
-          if (detailId !== reqRef.current) return
+          if (detailId !== detailReqRef.current) return
           if (!res.ok) throw new Error('HTTP ' + res.status)
           const d = await res.json()
-          if (detailId !== reqRef.current) return
-          const homepage = typeof d.homepage === 'string' ? d.homepage : ''
+          if (detailId !== detailReqRef.current) return
+          const homepage = safeUrl(d.homepage)
           const repo = typeof d.repository === 'string' ? d.repository : (d.repository?.url || '')
           setDetail({
             name: d.name || name, version: d.version || '', description: d.description || '',
@@ -1761,14 +1848,14 @@ window.__ModuleLoader__.load({
             fetch(`https://unpkg.com/${encodeURIComponent(name)}@latest/README.md`).then(r => r.ok ? r.text() : ''),
             ghRepo ? fetch(`https://api.github.com/repos/${ghRepo}`).then(r => r.ok ? r.json() : null) : Promise.resolve(null),
           ]).then(([readmeRes, ghRes]) => {
-            if (detailId !== reqRef.current) return
+            if (detailId !== detailReqRef.current) return
             const md = readmeRes.status === 'fulfilled' ? readmeRes.value : ''
             const gh = ghRes.status === 'fulfilled' ? ghRes.value : null
             // First remote image in README makes a great cover (often a social preview).
             const img = (md.match(/!\[[^\]]*\]\((https?:[^)\s]+)\)/) || [])[1] || ''
             const avatar = gh?.owner?.avatar_url || ''
             const ghDesc = typeof gh?.description === 'string' ? gh.description : ''
-            setDetail(cur => cur && cur.name === (d.name || name) ? {
+            setDetail(cur => detailId === detailReqRef.current && cur && cur.name === (d.name || name) ? {
               ...cur, readme: md, cover: img || avatar, avatar,
               ghDesc, readmeLoading: false,
             } : cur)
@@ -1781,7 +1868,7 @@ window.__ModuleLoader__.load({
                 translateText(ghDesc),
                 translateMany(kws),
               ]).then(([descT, ghT, kwsT]) => {
-                setDetail(cur => cur && cur.name === (d.name || name) ? {
+                setDetail(cur => detailId === detailReqRef.current && cur && cur.name === (d.name || name) ? {
                   ...cur, description: descT, ghDesc: ghT,
                   keywords: kwsT,
                 } : cur)
@@ -1799,12 +1886,12 @@ window.__ModuleLoader__.load({
               if (targets.length) translateMany(targets.map(x => x.text)).then(done => {
                 const map = {}
                 targets.forEach((x, k) => { map[x.text] = done[k] })
-                setDetail(cur => cur && cur.name === (d.name || name) ? { ...cur, readmeZh: map } : cur)
+                setDetail(cur => detailId === detailReqRef.current && cur && cur.name === (d.name || name) ? { ...cur, readmeZh: map } : cur)
               })
             }
           })
-        } catch (ex) { if (detailId === reqRef.current) setDetail({ error: errorText(ex) }) }
-        finally { if (detailId === reqRef.current) setDetailLoading(false) }
+        } catch (ex) { if (detailId === detailReqRef.current) setDetail({ error: errorText(ex) }) }
+        finally { if (detailId === detailReqRef.current) setDetailLoading(false) }
       }
       const onDetail = name => openDetail(name)
 
@@ -1815,6 +1902,7 @@ window.__ModuleLoader__.load({
 
       async function confirmInstall() {
         const face = faceRef
+        if (installStage) return
         const name = installTarget
         if (!face || !name) return
         // market-pro: honor the chosen install target/version; blank version = latest
@@ -1868,6 +1956,7 @@ window.__ModuleLoader__.load({
       }
 
       let body
+      const updateRetry = (updateResults || []).filter(r => r.ok === false && r.name !== 'checkUpdates' && r.to)
       if (searching || detailLoading || detail || searchStatus !== 'idle') {
         // a search or detail view overrides the active tab's body
         body = h('div', null,
@@ -1879,26 +1968,26 @@ window.__ModuleLoader__.load({
           !detail && !detailLoading && (searchStatus === 'error'
             ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
             : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
-                sub: isEn() ? 'Try turning off "DSH only" or use a different term.' : '试试关掉「DSH only」开关，或换个关键词。' })
+                sub: isEn() ? `Try turning off "${t.dshOnly}" or use a different term.` : `试试关掉「${t.dshOnly}」开关，或换个关键词。` })
             : h('div', null,
                 h('div', { className: 'dsmm-grid' }, items.slice(0, searchVisible).map(p => h(PluginCard, { key: p.name, p, t, onDetail, onInstall: installPlugin, installed: isInstalled(p.name) }))),
                 items.length > searchVisible && h('div', { className: 'dsmm-result-bar', style: { justifyContent: 'center', marginTop: 14 } },
                   h('button', { className: 'dsmm-btn secondary', onClick: () => setSearchVisible(v => v + 60) },
                     (isEn() ? 'Show more' : '显示更多') + ` (${items.length - searchVisible})`))))
         )
-      } else if (tab === 'home') body = h(HomeView, { onDetail, onInstall: installPlugin, isInstalled })
-      else if (tab === 'discover') body = h(DiscoverView, { onDetail, onInstall: installPlugin, isInstalled })
+      } else if (tab === 'home') body = h(HomeView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled })
+      else if (tab === 'discover') body = h(DiscoverView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled })
       else body = h(InstalledView, { onUpdateAll: beginUpdate, updateBusy: !!updateBusy, reloadKey: installedReloadKey, onChanged: refreshInstalledNames })
 
       return h('div', { className: 'dsmm-root' },
         h('style', null, CSS),
         h('div', { className: 'dsmm-tabs', role: 'tablist', 'aria-label': t.home,
-          onKeyDown: tabKeyHandler(['home', 'discover', 'installed'], ['home', 'discover', 'installed'].indexOf(tab), k => { setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) }) },
+          onKeyDown: tabKeyHandler(['home', 'discover', 'installed'], ['home', 'discover', 'installed'].indexOf(tab), k => { clearPendingLoads(); setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) }) },
           ['home', 'discover', 'installed'].map((k, idx) =>
             h('button', { key: k, role: 'tab', 'aria-selected': tab === k ? 'true' : 'false',
               'data-active': tab === k ? 'true' : void 0, tabIndex: tab === k ? 0 : -1,
               className: 'dsmm-tab' + (tab === k ? ' active' : ''),
-              onClick: () => { setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) } }, t[k])),
+              onClick: () => { clearPendingLoads(); setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) } }, t[k])),
           h('div', { className: 'dsmm-spacer' }),
           h('button', { className: 'dsmm-btn secondary', style: { padding: '5px 9px', fontSize: 13 },
             title: t.serverSetup, 'aria-label': t.serverSetup, onClick: () => setServerOpen(true) }, '⚙'),
@@ -1909,7 +1998,7 @@ window.__ModuleLoader__.load({
           h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh, onChange: e => setQ(e.target.value) }),
           h('button', { className: 'dsmm-sort-btn' + (searchDshOnly ? ' on' : ''), type: 'button',
             'aria-pressed': searchDshOnly ? 'true' : 'false',
-            onClick: () => setSearchDshOnly(v => !v) }, 'DSH only'),
+            onClick: () => setSearchDshOnly(v => !v) }, t.dshOnly),
           h('button', { className: 'dsmm-btn', type: 'submit', disabled: searching }, searching ? t.searching : t.search)),
         tab !== 'installed' && h('p', { className: 'dsmm-hint' }, t.hint),
         toast && h('div', { className: 'dsmm-toast ' + (toast.ok ? 'ok' : 'bad') }, toast.msg),
@@ -1942,15 +2031,17 @@ window.__ModuleLoader__.load({
           h('h3', null, t.updateDone),
           updateResults.map((r, i) => h('div', { className: 'dsmm-kv', key: i },
             h('b', null, r.name + ':'),
-            r.skipped ? t.skipped || 'skipped' : (
-              r.ok
-                ? `${t.updated} ${r.from || ''} → ${r.to || ''}` +
+              r.skipped ? t.skipped || 'skipped' : (
+                r.ok
+                  ? (r.unverified
+                    ? `${t.unverified} (${r.from || ''} → ${r.to || ''})`
+                    : `${t.updated} ${r.from || ''} → ${r.to || ''}`) +
                   (r.actuallyAt && r.actuallyAt !== r.to ? ` — ${isEn() ? 'BUT still at' : '但实际仍是'} ${r.actuallyAt}` : '') +
                   (r.restart ? ' (' + t.restartTip + ')' : '')
                 : `${t.failed}: ${r.reason || ''}`))),
-          updateResults.some(r => r.ok === false) && h('button', { className: 'dsmm-btn secondary', style: { marginTop: 10 },
-            onClick: () => applyUpdatePlan(updateResults.filter(r => r.ok === false).map(r => ({ name: r.name, from: r.from, to: r.to, registry: r.registry }))) },
-            t.retryFailed.replace('{count}', updateResults.filter(r => r.ok === false).length))),
+          updateRetry.length > 0 && h('button', { className: 'dsmm-btn secondary', style: { marginTop: 10 },
+            onClick: () => applyUpdatePlan(updateRetry.map(r => ({ name: r.name, from: r.from, to: r.to, registry: r.registry }))) },
+            t.retryFailed.replace('{count}', updateRetry.length))),
         installStage && h('div', { className: 'dsmm-progress', role: 'status' },
           h('span', { className: 'dsmm-spinner' }), installStage,
           installReq && h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 10, padding: '3px 10px', fontSize: 12 },
@@ -2201,10 +2292,13 @@ window.__ModuleLoader__.load({
             }
             // A claimed "applied" that didn't actually move the version is a failure.
             const reallyApplied = changed && (!verify || verify === p.to)
+            const unverified = changed && !verify
             const reason = !changed ? (errMsg || (res.application ? `application=${res.application}` : 'update did not apply'))
+              : unverified ? STR[isEn() ? 'en' : 'zh'].unverified
               : (!reallyApplied ? `version still ${verify || p.from} (expected ${p.to})` : '')
             return { name: p.name,
               ok: reallyApplied,
+              unverified,
               registry: p.registry,
               from: p.from, to: p.to,
               restart: res.restart,

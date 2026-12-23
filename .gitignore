@@ -7,6 +7,8 @@ deploy-server/translations.json
 deploy-server/translations_extra.json
 deploy-server/pending_translate.json
 deploy-server/missing_now.json
+deploy-server/.translations.lock
+deploy-server/translations.corrupt-*.json
 deploy-server/__pycache__/
 **/__pycache__/
 *.pyc

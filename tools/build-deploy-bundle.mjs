@@ -4,8 +4,9 @@
 // Run from the plugin root:  node tools/build-deploy-bundle.mjs
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const root = path.resolve(import.meta.dirname, '..')
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const srcDir = path.join(root, 'deploy-server')
 const files = ['server.py', 'refresh.py', 'translate.py', 'warmup.py']
 
@@ -22,15 +23,29 @@ const script = [
   'set -euo pipefail',
   'DIR="${1:-/opt/dsh-market}"',
   'mkdir -p "$DIR"',
-  'cd "$DIR"',
+  '# Normalize DIR to an absolute path before cd into the unpack dir.',
+  'DIR="$(cd "$DIR" && pwd -P)"',
   'echo "Installing dsh-my-market server into $DIR"',
+  '# Do not shadow the standard TMPDIR env var (tempfile uses it).',
+  'UNPACK_DIR="$DIR/.unpack.$$"',
+  'mkdir -p "$UNPACK_DIR"',
+  'trap \'rm -rf "$UNPACK_DIR"\' EXIT',
+  'cd "$UNPACK_DIR"',
   ...parts,
   'echo "Compiling..."',
-  'python3 -m py_compile server.py refresh.py translate.py warmup.py',
+  `python3 -m py_compile ${files.join(' ')}`,
+  'cd "$DIR"',
+  `# Per-file atomic replace after all files unpacked and compiled.`,
+  `for f in ${files.join(' ')}; do mv -f "$UNPACK_DIR/$f" "$DIR/$f"; done`,
   'echo "Refreshing catalog..."',
-  'python3 refresh.py',
-  'echo "Done. Start with: MARKET_PORT=8080 python3 $DIR/server.py"',
-  'echo "Verify: curl http://127.0.0.1:8080/health"',
+  'if python3 refresh.py; then',
+  '  echo "Refresh result: OK"',
+  'else',
+  '  echo "Refresh result: FAILED (previous catalog.json kept if present)"',
+  'fi',
+  'PORT="${MARKET_PORT:-8080}"',
+  'echo "Done. Start with: MARKET_PORT=$PORT python3 $DIR/server.py"',
+  'echo "Verify: curl http://127.0.0.1:$PORT/health"',
   '',
 ].join('\n')
 

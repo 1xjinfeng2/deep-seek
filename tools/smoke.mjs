@@ -1,6 +1,13 @@
 // Headless smoke test: simulate DSH's module loader + minimal host, load the
-// built client bundle, run factory(require) and apply(ctx), report any throw.
+// built client bundle, run factory(require) and apply(ctx), then render the
+// registered slot components and walk their tabs / child components.
 // Usage: node tools/smoke.mjs
+//
+// Scope: this is a render smoke, NOT a DOM/browser test. Effects do not run and
+// async fetch results never settle; seeded localStorage cache and non-empty
+// Remote mocks provide data so card / text components render. It verifies that
+// load/factory/apply + slot rendering + tab switching do not throw and that the
+// three main views and their helper components are reached.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,12 +21,24 @@ const code = fs.readFileSync(path.join(root, 'lib/client.js'), 'utf8')
 // useRef / useMemo / useCallback / Fragment as React members. Keeping this stub
 // minimal on purpose: if the client calls any of those, the smoke test fails
 // the same way the real host does (which is what caused a black screen once).
-const states = []
+// useState keeps hook slots per component function (like React), so clicking a
+// tab button's onClick can be observed on the next render pass; useEffect is a
+// no-op (no DOM / async effects in this smoke).
+let currentComp = null
 let hookIdx = 0
+let effectSink = null
+const statesByComp = new Map()
 const React = {
   createElement: (type, props, ...kids) => ({ $$t: typeof type === 'function' ? (type.name || 'anon') : String(type), $$tn: typeof type === 'function' ? type : null, props: props || {}, kids }),
-  useState: (init) => { const i = hookIdx++; if (!(i in states)) states[i] = typeof init === 'function' ? init() : init; const set = v => { states[i] = typeof v === 'function' ? v(states[i]) : v }; return [states[i], set] },
-  useEffect: () => {},
+  useState: (init) => {
+    let slots = statesByComp.get(currentComp)
+    if (!slots) { slots = []; statesByComp.set(currentComp, slots) }
+    const i = hookIdx++
+    if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init
+    const set = v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v }
+    return [slots[i], set]
+  },
+  useEffect: (fn) => { if (effectSink) effectSink.push(fn) },
 }
 function requireShim(name) {
   if (name === 'react') return React
@@ -27,9 +46,36 @@ function requireShim(name) {
   throw new Error('unexpected require: ' + name)
 }
 
-// --- host stubs ---
+// --- host stubs (non-empty mock data so cards / text components are exercised) ---
+const MOCK_ITEMS = [
+  {
+    name: 'dsh-context', version: '1.0.0', weekly: 12000, stars: 500,
+    description: 'Browser automation and context tooling for DeepSeek Harness',
+    avatar: 'https://github.com/example.png', updated: '2026-12-20T00:00:00Z',
+    npmUrl: 'https://www.npmjs.com/package/dsh-context',
+  },
+  {
+    name: 'dsh-my-market', version: '0.2.0', weekly: 4300, stars: 120,
+    description: 'A self-built DSH plugin marketplace',
+    avatar: 'https://github.com/example.png', updated: '2026-12-22T00:00:00Z',
+    npmUrl: 'https://www.npmjs.com/package/dsh-my-market',
+  },
+]
+const MOCK_BUNDLES = [
+  { name: 'dsh-my-market', installed: true, enabled: true, version: '0.2.0', update: 'registry', official: true,
+    meta: { title: 'My plugin market', description: 'A self-built DSH plugin marketplace' } },
+  { name: 'dsh-context', installed: true, enabled: true, version: '1.0.0', update: 'registry',
+    meta: { title: 'DSH Context', description: 'Browser automation for DeepSeek Harness' } },
+]
+const CACHE_KEY = 'dsh-my-market:cache:home'
+const storage = new Map([[CACHE_KEY, JSON.stringify({ at: Date.now(), items: MOCK_ITEMS })]])
+const localStorage = {
+  getItem: k => (storage.has(k) ? storage.get(k) : null),
+  setItem: (k, v) => storage.set(k, v),
+  removeItem: k => storage.delete(k),
+}
 const browser = {
-  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  localStorage,
   navigator: { clipboard: { writeText: async () => {} }, userAgent: 'smoke' },
   crypto: { randomUUID: () => 'id-' + Math.random() },
   location: { href: '' },
@@ -54,12 +100,14 @@ const ctx = {
   },
   remote: {
     pluginManager: {
-      listBundles: async () => ({ ok: true, value: [] }),
-      listVersions: async () => ({ ok: true, value: [] }),
+      listBundles: async () => ({ ok: true, value: MOCK_BUNDLES }),
+      listVersions: async () => ({ ok: true, value: { status: 'listed', installed: '1.0.0', registry: 'https://registry.npmjs.org/', versions: [] } }),
       installBundle: async () => ({ ok: true, value: { application: 'applied' } }),
       updateBundle: async () => ({ ok: true, value: { application: 'applied' } }),
       uninstallBundle: async () => ({ ok: true, value: { application: 'applied' } }),
       setPlugin: async () => ({ ok: true, value: { application: 'applied' } }),
+      setBundleEnabled: async () => ({ ok: true, value: { application: 'applied' } }),
+      removeBundle: async () => ({ ok: true, value: { application: 'applied' } }),
       cancelInstall: async () => ({ ok: true, value: { status: 'cancelled' } }),
     },
     pluginInventory: { list: async () => ({ ok: true, value: { entries: [] } }) },
@@ -73,13 +121,16 @@ const ctx = {
 
 const sandbox = {
   window: { __ModuleLoader__: moduleLoader, ...browser },
+  localStorage,
   document: documentStub,
   navigator: browser.navigator,
   crypto: browser.crypto,
   location: browser.location,
-  fetch: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+  fetch: async () => ({ ok: true, status: 200, text: async () => '', json: async () => ({ objects: MOCK_ITEMS.map(p => ({ package: p, downloads: { weekly: p.weekly } })) }) }),
   console,
-  setTimeout, clearTimeout, setInterval, clearInterval,
+  // No-op timers: effects may schedule abort/retry timers; never let them keep
+  // this headless smoke process alive after the synchronous render checks.
+  setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
   Date, Math, JSON, Promise, Array, Object, String, Number, RegExp, Error, Map, Set,
   AbortController, TextEncoder, URL,
 }
@@ -94,6 +145,51 @@ try {
   process.exitCode = 1
 }
 
+// Render one slot component tree with per-component hook state. Collects
+// rendered function-component names and element props (for tab discovery).
+function renderPass(comp, props) {
+  hookIdx = 0
+  const seen = new Set()
+  const names = new Set([comp.name || 'anon'])
+  const elements = []
+  const errors = []
+  function call(fn, p, depth) {
+    if (depth > 8 || seen.has(fn)) return
+    seen.add(fn)
+    names.add(fn.name || 'anon')
+    const prev = currentComp
+    let el
+    const effs = []
+    currentComp = fn
+    effectSink = effs
+    hookIdx = 0
+    try { el = fn(p || {}) }
+    catch (e) { errors.push((fn.name || 'anon') + ': ' + e.message); effectSink = null; currentComp = prev; return }
+    effectSink = null
+    // Run synchronous effects (e.g. reading the localStorage cache) and render
+    // once more so their state updates are visible; async fetches are ignored.
+    for (const eff of effs) { try { eff() } catch {} }
+    if (effs.length) {
+      currentComp = fn
+      hookIdx = 0
+      try { el = fn(p || {}) }
+      catch (e) { errors.push((fn.name || 'anon') + ': ' + e.message); currentComp = prev; return }
+    }
+    currentComp = prev
+    walk(el, depth + 1)
+  }
+  function walk(node, depth) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(n => walk(n, depth)); return }
+    if (node.$$t === undefined) return
+    elements.push(node)
+    if (typeof node.$$tn === 'function') call(node.$$tn, node.props, depth)
+    if (node.kids) walk(node.kids, depth + 1)
+  }
+  call(comp, props, 0)
+  return { names, elements, errors }
+}
+
 if (factory) {
   try {
     const def = factory(requireShim)
@@ -103,40 +199,45 @@ if (factory) {
       try {
         const dispose = apply(ctx)
         console.log('APPLY: ok (dispose=' + typeof dispose + ')')
-        // Render every registered slot component AND recurse into function
-        // children, so hooks used inside nested views (HomeView/DiscoverView/
-        // InstalledView) are exercised — that's where useRef actually lives.
-        hookIdx = 0
-        let rendered = 0
-        const seen = new Set()
-        function renderNode(type, props, depth) {
-          if (typeof type !== 'function' || depth > 6 || seen.has(type)) return
-          seen.add(type)
-          const el = type(props || {})
-          rendered++
-          const walk = (k) => {
-            if (!k) return
-            if (Array.isArray(k)) { k.forEach(walk); return }
-            if (typeof k === 'object' && k.$$t !== undefined) {
-              renderNode(k.$$tn, k.props, depth + 1)
-              if (k.kids) k.kids.forEach(walk)
+        const coveredNames = new Set()
+        const coveredClasses = new Set()
+        for (const r of registered) {
+          let pass = renderPass(r.comp, {})
+          pass.errors.forEach(e => failed.push('render(' + (r.name || 'slot') + '): ' + e))
+          pass.names.forEach(n => coveredNames.add(n))
+          pass.elements.forEach(e => { if (typeof e.props?.className === 'string') e.props.className.split(/\s+/).forEach(c => coveredClasses.add(c)) })
+          console.log('  RENDER ' + (r.name || 'slot') + ': ok (' + pass.names.size + ' components)')
+
+          // Click top-level tabs discovered in the initial tree and re-render
+          // with the same per-component hook state, so tab-driven views render.
+          const tabs = pass.elements.filter(e => e.props?.role === 'tab' && typeof e.props.onClick === 'function').slice(0, 3)
+          for (let i = 0; i < tabs.length; i++) {
+            try {
+              tabs[i].props.onClick()
+              const next = renderPass(r.comp, {})
+              next.errors.forEach(e => failed.push('render(' + (r.name || 'slot') + ') tab#' + i + ': ' + e))
+              next.names.forEach(n => coveredNames.add(n))
+              next.elements.forEach(e => { if (typeof e.props?.className === 'string') e.props.className.split(/\s+/).forEach(c => coveredClasses.add(c)) })
+            } catch (e) {
+              console.log('  TAB#' + i + ' (' + (r.name || 'slot') + ') FAILED: ' + e.stack)
+              failed.push('tab#' + i + '(' + (r.name || 'slot') + '): ' + e.message)
             }
           }
-          if (el && el.kids) el.kids.forEach(walk)
         }
-        for (const r of registered) {
-          try {
-            renderNode(r.comp, {}, 0)
-            console.log('  RENDER ' + (r.name || 'slot') + ': ok')
-          } catch (e) {
-            console.log('  RENDER ' + (r.name || 'slot') + ' FAILED: ' + e.stack)
-            failed.push('render(' + (r.name || 'slot') + '): ' + e.message)
-          }
+        const requiredViews = ['HomeView', 'DiscoverView', 'InstalledView']
+        for (const view of requiredViews) {
+          if (!coveredNames.has(view)) { console.log('  MISSING VIEW: ' + view); failed.push('missing view: ' + view) }
+          else console.log('  VIEW ' + view + ': ok')
         }
-        console.log('  nested components rendered: ' + rendered)
+        for (const helper of ['PluginCard', 'AutoText', 'ClampText']) {
+          if (!coveredNames.has(helper)) { console.log('  MISSING HELPER: ' + helper); failed.push('missing helper: ' + helper) }
+          else console.log('  HELPER ' + helper + ': ok')
+        }
+        console.log('  covered components: ' + [...coveredNames].join(', '))
+        console.log('  covered class markers: ' + ['dsmm-grid', 'dsmm-cat-grid', 'dsmm-instcard', 'dsmm-clamp'].filter(c => coveredClasses.has(c)).join(', '))
         if (typeof dispose === 'function') dispose()
         console.log('DISPOSE: ok')
-        if (failed.length) { console.log('SMOKE FAILED: ' + failed.length + ' issue(s)'); process.exitCode = 1 }
+        if (failed.length) { console.log('SMOKE FAILED: ' + failed.length + ' issue(s): ' + failed.join(' | ')); process.exitCode = 1 }
       } catch (e) {
         console.log('APPLY FAILED: ' + e.stack)
         process.exitCode = 1

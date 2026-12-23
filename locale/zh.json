@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "我的插件市场",
-    "description": "自建的 DSH 插件市场原型：通过对话工具实时搜索 npm registry 上的真实 DSH 插件并查看详情，无需 npx/npm，任何电脑都能用。",
+    "description": "自建的 DSH 插件市场：通过对话工具实时搜索 npm registry 与 GitHub 上的真实 DSH 插件并查看详情，在插件管理器里提供首页 / 发现 / 已安装三页面板；无需 npx/npm，任何电脑都能用。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

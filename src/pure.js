@@ -5,8 +5,9 @@
 
 // Compare two semver-ish versions (numeric parts only); true if a > b.
 function versionNewer(a, b) {
-  const sa = String(a || '').replace(/^v/i, '')
-  const sb = String(b || '').replace(/^v/i, '')
+  // Build metadata ('+build-1') is not a prerelease marker; strip it first.
+  const sa = String(a || '').replace(/^v/i, '').split('+')[0]
+  const sb = String(b || '').replace(/^v/i, '').split('+')[0]
   const pa = sa.split('-')[0].split('.').map(n => parseInt(n, 10) || 0)
   const pb = sb.split('-')[0].split('.').map(n => parseInt(n, 10) || 0)
   for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false }
@@ -15,12 +16,12 @@ function versionNewer(a, b) {
   const aPre = sa.includes('-'), bPre = sb.includes('-')
   return bPre && !aPre
 }
-function isPrereleaseVersion(v) { return String(v || '').includes('-') }
+function isPrereleaseVersion(v) { return String(v || '').split('+')[0].includes('-') }
 function pickDefaultUpdateChoice(list, allowPre) {
   return list.find(x => !x.blocked && !x.deprecated && (allowPre || !x.prerelease))
 }
 function pickRegistryUpdateCandidate(list, allowPre) {
-  return list.find(x => x.bundle && !x.incompatible && !x.deprecated && (allowPre || !x.prerelease))
+  return list.find(x => x && !x.blocked && x.bundle && !x.incompatible && !x.deprecated && (allowPre || !x.prerelease))
 }
 
 // Deterministic color index from a package name.
@@ -35,18 +36,23 @@ const LOGO_COLORS = [
 // time decay on pushedAt, so old popular plugins don't dominate forever.
 const DAY = 86400000
 function heatScore(p, now) {
+  if (!p || typeof p !== 'object') return 0
+  const t0 = now === undefined ? Date.now() : now
+  if (!Number.isFinite(t0)) return 0
   const dl = Math.max(0, Number(p.weekly) || 0)
   const stars = Math.max(0, Number(p.stars) || 0)
+  if (!Number.isFinite(dl) || !Number.isFinite(stars)) return 0
   if ((!dl && !stars) || p.archived || p.disabled) return 0
   const pushed = p.pushedAt || p.updated || p.date
   const t = pushed ? Date.parse(pushed) : NaN
   if (!Number.isFinite(t)) return 0
   const base = Math.max(dl > 0 ? Math.log10(1 + dl) * 40 + Math.log10(1 + stars) * 10 : 0, Math.log10(1 + stars) * 18)
-  const age = Math.max(0, (now - t) / DAY)
-  return base / Math.pow(1 + age / 45, 1.2)
+  const age = Math.max(0, (t0 - t) / DAY)
+  const score = base / Math.pow(1 + age / 45, 1.2)
+  return Number.isFinite(score) ? score : 0
 }
 function sortItems(list, by) {
-  const a = list.slice()
+  const a = Array.isArray(list) ? list.slice() : []
   if (by === 'name') return a.sort((x, y) => (x.name || '').localeCompare(y.name || ''))
   if (by === 'updated') return a.sort((x, y) => String(y.updated || y.date || '').localeCompare(String(x.updated || x.date || '')))
   if (by === 'active') {
@@ -61,13 +67,19 @@ function sortItems(list, by) {
 
 // Error classification — maps raw errors to actionable categories.
 function classifyError(ex) {
-  const s = String((ex && (ex.message || ex.code || ex.diagnostic)) || ex || '').toLowerCase()
+  // Merge message + code + diagnostic so a generic message doesn't hide the real cause.
+  const s = String([
+    ex && typeof ex === 'object' ? (ex.message || '') : '',
+    ex && typeof ex === 'object' ? (ex.code || '') : '',
+    ex && typeof ex === 'object' ? (ex.diagnostic || '') : '',
+    typeof ex === 'string' ? ex : '',
+  ].filter(Boolean).join(' ')).toLowerCase()
   if (/429|too many requests|rate.?limit|配额|配额已|mymemory warning/.test(s)) return 'quota'
-  if (/incompatible|version|engine|不兼容|版本/.test(s)) return 'compat'
   if (/401|403|permission|forbidden|management-required|gateway|权限|未授权/.test(s)) return 'permission'
-  if (/restart|重启/.test(s)) return 'restart'
   if (/timeout|timed? ?out|network|fetch failed|failed to fetch|econnrefused|enotfound|http 5|502|503|504|网络/.test(s)) return 'network'
-  if (/already|not.bundle|not removable|not-removable|unknown|不存在|已安装/.test(s)) return 'conflict'
+  if (/incompatible|version|engine|不兼容|版本/.test(s)) return 'compat'
+  if (/restart|重启/.test(s)) return 'restart'
+  if (/already|not.bundle|not removable|not-removable|不存在|已安装/.test(s)) return 'conflict'
   if (/cancel|abort|取消/.test(s)) return 'cancelled'
   return 'unknown'
 }
@@ -81,8 +93,12 @@ function looksEnglish(s) {
 function isDshRelated(p) {
   const name = String(p.name || '').toLowerCase()
   const short = name.split('/').pop() || name
+  const kws = Array.isArray(p.keywords) ? p.keywords.map(k => String(k).toLowerCase()) : []
   const blob = `${p.name || ''} ${p.description || ''}`.toLowerCase()
   if (short.startsWith('dsh-') || short === 'dsh') return true
+  // Align keyword whitelist with Host lib/index.js; keep the loose blob match
+  // too so keyword-less npm results aren't falsely dropped.
+  if (kws.some(k => ['dsh', 'dsh-plugin', 'deepseek-harness', 'deepseek', 'cordis'].includes(k))) return true
   if (/deepseek[ -]harness|\bdsh\b|dsh-plugin|cordis/.test(blob)) return true
   return false
 }
@@ -94,10 +110,10 @@ function unwrapChange(ans) {
   const inner = val?.result || {} // updateBundle wraps a ChangeResult in `result`
   const application = inner.application || val?.application || ans?.application || ''
   const ok = application === 'applied' || application === 'restart-required'
-  const error = ans?.error?.message || ans?.error?.code
-    || inner?.error?.message || inner?.error?.code || inner?.error?.diagnostic
-    || val?.error?.message || val?.error?.code
-    || inner?.message || inner?.diagnostic || val?.message || val?.diagnostic || ans?.message || ''
+  const errStr = (o) => (typeof o === 'string' && o)
+    || (o && typeof o === 'object' && (o.message || o.code || o.diagnostic)) || ''
+  const error = errStr(ans?.error) || errStr(inner?.error) || errStr(val?.error)
+    || errStr(inner) || errStr(val) || errStr(ans)
   const pendingBuilds = inner.pendingBuilds || val?.pendingBuilds || ans?.pendingBuilds || ans?.error?.pendingBuilds || []
   return { ok, application, error, pendingBuilds: Array.isArray(pendingBuilds) ? pendingBuilds : [], restart: application === 'restart-required' }
 }
@@ -172,14 +188,18 @@ function validateCatalog(cat) {
   const problems = []
   if (!cat || typeof cat !== 'object') return { ok: false, featured: [], categories: [], problems: ['not an object'] }
   const featured = Array.isArray(cat.featured) ? cat.featured.filter(p => p && typeof p.name === 'string' && p.name) : []
-  const categories = Array.isArray(cat.categories) ? cat.categories.filter(c => c && typeof c.key === 'string') : []
+  const categories = Array.isArray(cat.categories) ? cat.categories.filter(c => c && typeof c.key === 'string' && c.key) : []
   if (!Array.isArray(cat.featured)) problems.push('featured missing')
   if (!Array.isArray(cat.categories)) problems.push('categories missing')
   const noQ = categories.filter(c => typeof c.q !== 'string' || !c.q).length
   if (noQ) problems.push(`${noQ} categories missing q`)
   const noAvatar = featured.filter(p => !p.avatar).length
   if (featured.length && noAvatar === featured.length) problems.push('all featured missing avatar')
-  return { ok: problems.length === 0, featured, categories, problems }
+  // CHANGELOG: keywords gaps are flagged as warnings (callers log problems).
+  const warnings = []
+  const noKeywords = featured.filter(p => !Array.isArray(p.keywords) || !p.keywords.length).length
+  if (featured.length && noKeywords === featured.length) warnings.push('all featured missing keywords')
+  return { ok: problems.length === 0 && warnings.length === 0, featured, categories, problems: problems.concat(warnings), warnings }
 }
 
 // ESM exports for tests. The build script strips the `export ` keyword when

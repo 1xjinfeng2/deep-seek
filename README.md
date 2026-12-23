@@ -28,7 +28,7 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 
 其他内置能力：225 条中英译文（打包时注入，展示不依赖外部翻译服务）、本地缓存兜底（30 分钟 TTL，
 断网或弱网时先显示缓存再后台刷新）、catalog schema 校验（缺字段不会静默丢失）、
-git 源插件在更新计划中如实标注「需单独处理」。
+git 源插件在更新计划中如实标注需在官方插件管理器手动更新。
 
 ## 安装
 
@@ -48,24 +48,39 @@ plugin_manager install_bundle  target=<本目录绝对路径>
 - **服务器地址**：自建缓存 / 翻译服务器，格式 `http://IP:8080`。留空 = 只用公开源。
 - **索引源**：第三方插件索引 URL，每行一个，需支持 CORS。不可达时自动跳过。
 
-## 从源码构建
+Host 工具（Agent 侧）另支持 3 个可选环境变量覆盖公共 API 端点，默认全部指向官方公开服务：
+
+| 环境变量 | 默认值 |
+| --- | --- |
+| `DSH_MY_MARKET_SEARCH_API` | `https://registry.npmjs.org/-/v1/search` |
+| `DSH_MY_MARKET_NPM_REGISTRY` | `https://registry.npmjs.org` |
+| `DSH_MY_MARKET_GITHUB_API` | `https://api.github.com/search/repositories` |
+
+**信任边界**：仅接受 `https://` URL（不允许凭据或其他协议），避免误配导致 SSRF 一类风险；
+这些变量只影响 Host 工具的出站查询，不影响 Web 面板。只有当你信任该镜像 / 代理时才配置它们，
+因为此后查询会发往该自配端点而非公共 API；面板的服务器地址与索引源同样只应使用你信任的地址。
+
+## 从仓库源码构建
 
 `lib/client.js` 是构建产物，直接改它会在下次构建时被覆盖。改源码请走：
 
 ```
 node tools/build.mjs          # 把 src/pure.js + i18n/translations.json + src/client.js 合成 lib/client.js
-node --test tools/test-logic.mjs   # 13 个纯逻辑单测
+node --test tools/test-logic.mjs   # 纯逻辑单测与构建产物契约测试
 node --check lib/client.js
 node --check lib/index.js     # Host 层不参与构建，直接编辑
 ```
 
-构建会把 `package.json` 的版本号、git commit 与构建日期注入产物，界面标题显示真实的
-`v<version> · <build> · <commit>`，不再出现写死的 `v2`。
+**从仓库源码构建**：npm 包仅包含 `lib/`、locale 等运行时产物，**不含 `src/` 与 `tools/`**；
+要重新构建必须检出仓库源码，在仓库根目录执行上述命令。
+
+构建会把 `package.json` 的版本号、git commit 与构建日期（UTC）注入产物，界面标题显示真实的
+`v<version> · <build> UTC · <commit>`，不再出现写死的 `v2`。
 
 ## 可选服务器
 
 服务器是**可选增强层**，部署方法见 [deploy-server/DEPLOY.md](deploy-server/DEPLOY.md)。
-本地生成一键部署包：
+本地生成一键部署包（仅仓库源码可用，npm 发布包不含 `tools/`）：
 
 ```
 node tools/build-deploy-bundle.mjs
@@ -78,17 +93,25 @@ node tools/build-deploy-bundle.mjs
 
 - **装了之后界面没变化？** 本地目录是 Junction，改完源码对该插件执行一次
   `set_plugin enabled:true` 触发重组合即可，无需重启 DSH。
-- **服务器连不上？** 前端 3 秒超时后静默回退到 npm 直连；检查安全组是否放行 8080。
+- **服务器连不上？** `loadCatalog` 3 秒超时，其余请求按各自超时（例如翻译请求 8 秒）
+  后静默回退到 npm 直连；检查安全组是否放行 8080。
 - **看到 `application=failed`？** 这表示远端调用成功但变更未生效，安装 / 更新失败时
   面板会提示用 `dsh-undo-savepoint` 回退。
 - **更新计划里 git 源插件显示「需单独处理」？** git 源没有 registry 版本可比，
-  插件不会假装有版本可更新，需自行到源仓库确认。
+  插件不会假装有版本可更新，需在官方插件管理器手动更新或自行到源仓库确认。
 
 ## 隐私
 
-本插件**不上传用户数据**。所有查询由你的机器直接发往公共 API（npm registry、GitHub API）
+本插件**默认不上传用户数据**。所有查询由你的机器直接发往公共 API（npm registry、GitHub API）
 或你自行配置的索引源 / 自建服务器；服务器地址与索引源默认留空且完全可配置。
 收藏、缓存、服务器配置只存在浏览器 localStorage 中。
+
+**翻译例外**：中文界面优先使用内置 225 条译文；当英文描述未命中内置译文时，
+该英文文本会发往你自配的服务器 `/translate`，若未配置服务器或翻译失败，则发往公共
+MyMemory 翻译服务（`api.mymemory.translated.net`）。如果自建服务器的 `/translate`
+启用，服务端在 MyMemory 失败时还会回退到 Google 非官方翻译端点
+（`translate.googleapis.com`）。若你不希望任何描述文本离开本机，请不要启用相关翻译请求，
+或在自配可信代理上提供翻译服务。
 
 ## 目录结构
 

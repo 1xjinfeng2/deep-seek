@@ -8,24 +8,73 @@
 //   1. i18n/translations.json -> `const BUILTIN_TR = {...}` (translation data externalized)
 //   2. src/pure.js -> strip `export`, inline pure functions (single source of truth)
 //   3. src/client.js -> strip duplicate pure-function defs, splice in generated code
-//   4. write lib/client.js + a build report
+//   4. write lib/client.js + assert syntax with `node --check` + write a build report
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = p => fs.readFileSync(path.join(root, p), 'utf8')
 const write = (p, s) => { fs.mkdirSync(path.dirname(path.join(root, p)), { recursive: true }); fs.writeFileSync(path.join(root, p), s, 'utf8') }
 
-// --- 0. build info (version + build time + git commit), injected into client ---
+// Fail loudly instead of silently writing a broken bundle.
+function assertOnce(src, marker, label) {
+  const count = src.split(marker).length - 1
+  if (count !== 1) throw new Error(`${label}: expected exactly 1 occurrence of ${JSON.stringify(marker)}, found ${count}`)
+  return src.indexOf(marker)
+}
+
+// Scan from an opening brace/bracket to its matching close, skipping strings,
+// template literals, comments and regex literals (whose {n} quantifiers are not
+// structural brackets). Returns the index just after the closing char, or -1.
+function matchingClose(src, open, openCh, closeCh) {
+  let depth = 0
+  let quote = '', esc = false, lineComment = false, blockComment = false, regex = false, inClass = false
+  let prev = ''
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i], nx = src[i + 1]
+    if (lineComment) { if (ch === '\n') lineComment = false; continue }
+    if (blockComment) { if (ch === '*' && nx === '/') { blockComment = false; i++ } continue }
+    if (quote) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (regex) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === '[') inClass = true
+      else if (ch === ']') inClass = false
+      else if (ch === '/' && !inClass) regex = false
+      continue
+    }
+    if (ch === '/' && nx === '/') { lineComment = true; i++; continue }
+    if (ch === '/' && nx === '*') { blockComment = true; i++; continue }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    // A '/' starts a regex literal after an operator / keyword, not after a value.
+    if (ch === '/' && (/[=(,:!?&|;[{]/.test(prev) || /(?:^|[^A-Za-z0-9_$])(return|case|throw|typeof|in|of)$/.test(src.slice(Math.max(0, i - 12), i)))) {
+      regex = true; prev = '/'; continue
+    }
+    if (ch === openCh) depth++
+    else if (ch === closeCh) {
+      depth--
+      if (depth === 0) return i + 1
+    }
+    if (!/\s/.test(ch)) prev = ch
+  }
+  return -1
+}
+
+// --- 0. build info (version + UTC build time + git commit), injected into client ---
 const pkg = JSON.parse(read('package.json'))
 let gitCommit = ''
 try {
-  const { execFileSync } = await import('node:child_process')
   gitCommit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
 } catch {}
-const buildDate = new Date().toISOString()
-const BUILD_INFO_DECL = `const __BUILD_INFO__ = ${JSON.stringify({ version: pkg.version, build: buildDate.slice(0, 16).replace('T', ' '), commit: gitCommit })};`
+const buildDate = new Date().toISOString() // always UTC (ISO 8601 'Z')
+const BUILD_INFO_DECL = `const __BUILD_INFO__ = ${JSON.stringify({ version: pkg.version, build: buildDate.slice(0, 16).replace('T', ' ') + ' UTC', commit: gitCommit })};`
 
 // --- 1. translation data ---
 const tr = JSON.parse(read('i18n/translations.json'))
@@ -33,8 +82,29 @@ const trEntries = Object.entries(tr).map(([k, v]) => `  ${JSON.stringify(k)}: ${
 const BUILTIN_TR_DECL = `const BUILTIN_TR = {\n${trEntries}\n};`
 
 // --- 2. pure functions, stripped of ESM export ---
-let pure = read('src/pure.js')
-// remove the export { ... } block (multiline) and any single-line `export function/const`
+const rawPure = read('src/pure.js')
+const exportBlock = rawPure.match(/export\s*\{([\s\S]*?)\}\s*;?/)
+if (!exportBlock) throw new Error('src/pure.js: export { ... } block not found')
+const EXPORT_NAMES = exportBlock[1].split(',').map(s => s.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean)
+if (!EXPORT_NAMES.length) throw new Error('src/pure.js: export list is empty')
+
+const fnDeclRe = name => new RegExp('(^|\\n)[ \\t]*function\\s+' + name + '\\s*\\(', 'g')
+const constDeclRe = name => new RegExp('(^|\\n)[ \\t]*const\\s+' + name + '\\s*=', 'g')
+const countDecl = (src, re) => (src.match(re) || []).length
+
+// Dedup list is derived from src/pure.js's export list (plus non-exported pure
+// constants such as DAY), so adding a helper to pure.js automatically covers it.
+const DEDUP_FUNCS = [], DEDUP_CONSTS = []
+for (const name of EXPORT_NAMES) {
+  if (countDecl(rawPure, fnDeclRe(name))) DEDUP_FUNCS.push(name)
+  else if (countDecl(rawPure, constDeclRe(name))) DEDUP_CONSTS.push(name)
+  else throw new Error('src/pure.js: exported name has no function/const declaration: ' + name)
+}
+for (const m of rawPure.matchAll(/^const\s+([A-Za-z_$][\w$]*)\s*=/gm)) {
+  if (!DEDUP_CONSTS.includes(m[1])) DEDUP_CONSTS.push(m[1])
+}
+
+let pure = rawPure
 pure = pure.replace(/export\s*\{[\s\S]*?\}\s*;?/g, '')
 pure = pure.replace(/^export\s+/gm, '')
 const PURE_INLINE = pure.trim()
@@ -44,17 +114,10 @@ let client = read('src/client.js')
 
 // 3a. Replace the BUILTIN_TR object literal (brace-matched) with the data-driven decl.
 function replaceBraced(src, marker, replacement) {
-  const start = src.indexOf(marker)
-  if (start < 0) throw new Error('marker not found: ' + marker)
+  const start = assertOnce(src, marker, 'replaceBraced')
   const open = src.indexOf('{', start)
-  let depth = 0, end = -1, instr = false, esc = false
-  for (let i = open; i < src.length; i++) {
-    const ch = src[i]
-    if (instr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') instr = false; continue }
-    if (ch === '"') instr = true
-    else if (ch === '{') depth++
-    else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break } }
-  }
+  if (open < 0) throw new Error('unbalanced braces for marker: ' + marker)
+  const end = matchingClose(src, open, '{', '}')
   if (end < 0) throw new Error('unbalanced braces for marker: ' + marker)
   return src.slice(0, start) + replacement + src.slice(end)
 }
@@ -62,27 +125,17 @@ client = replaceBraced(client, 'const BUILTIN_TR = {', BUILTIN_TR_DECL)
 
 // 3b. Remove duplicate pure-function definitions from the client body.
 // pure.js is the single source; keep only the inlined copy.
-const DEDUP_FUNCS = ['versionNewer', 'isPrereleaseVersion', 'pickDefaultUpdateChoice', 'pickRegistryUpdateCandidate',
-  'hashOf', 'heatScore', 'sortItems', 'classifyError', 'looksEnglish', 'isDshRelated', 'md5hex']
 function removeFunction(src, name) {
-  // match `function name(` with any indentation, then brace-match its body
-  const re = new RegExp('([ \\t]*)function\\s+' + name + '\\s*\\(')
-  const m = re.exec(src)
-  if (!m) return { src, removed: false }
+  const re = fnDeclRe(name)
+  const matches = [...src.matchAll(re)]
+  if (!matches.length) throw new Error(`removeFunction(${name}): NOT_FOUND in src/client.js`)
+  if (matches.length > 1) throw new Error(`removeFunction(${name}): expected 1 definition, found ${matches.length}`)
+  const m = matches[0]
   const open = src.indexOf('{', m.index)
-  if (open < 0) return { src, removed: false }
-  let depth = 0, end = -1, instr = false, esc = false, inComment = false
-  for (let i = open; i < src.length; i++) {
-    const ch = src[i], nx = src[i + 1]
-    if (inComment) { if (ch === '\n') inComment = false; continue }
-    if (ch === '/' && nx === '/') { inComment = true; i++; continue }
-    if (instr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') instr = false; continue }
-    if (ch === '"') instr = true
-    else if (ch === '{') depth++
-    else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break } }
-  }
-  if (end < 0) return { src, removed: false }
-  // remove preceding comment lines that document this function (best-effort: contiguous // lines right above)
+  if (open < 0) throw new Error(`removeFunction(${name}): unbalanced braces (no opening brace)`)
+  const end = matchingClose(src, open, '{', '}')
+  if (end < 0) throw new Error(`removeFunction(${name}): unbalanced braces (no closing brace)`)
+  // remove preceding comment lines that document this function (contiguous // lines right above)
   let removeStart = m.index
   const lineStart = src.lastIndexOf('\n', m.index) + 1
   const before = src.slice(0, lineStart)
@@ -93,63 +146,85 @@ function removeFunction(src, name) {
     while (j > 0 && /[ \t]*\/\/.*\n$/.test(before.slice(0, j))) { j = before.lastIndexOf('\n', j - 1) + 1; cnt++ }
     if (cnt > 0 && cnt <= 6) removeStart = j
   }
-  return { src: src.slice(0, removeStart) + src.slice(end), removed: true }
-}
-const removed = []
-for (const fn of DEDUP_FUNCS) {
-  const r = removeFunction(client, fn)
-  client = r.src
-  removed.push(`${fn}:${r.removed ? 'ok' : 'NOT_FOUND'}`)
+  return src.slice(0, removeStart) + src.slice(end)
 }
 
 // 3c. Remove duplicate constant defs that come from pure.js (LOGO_COLORS, DAY).
-//     LOGO_COLORS is a multi-line array; DAY is a single-line scalar. Use bracket
-//     matching for the array, line match for the scalar.
 function removeConst(src, name, bracket) {
-  const re = new RegExp('[ \\t]*const\\s+' + name + '\\s*=\\s*')
-  const m = re.exec(src)
-  if (!m) return { src, removed: false }
+  const m = constDeclRe(name).exec(src)
+  if (!m) throw new Error(`removeConst(${name}): NOT_FOUND in src/client.js`)
   if (!bracket) {
-    // scalar: remove to end of line
-    const end = src.indexOf('\n', m.index)
-    return { src: src.slice(0, m.index) + src.slice(end + 1), removed: true }
+    // m.index points at the leading newline captured by constDeclRe, so search
+    // for the line end strictly after the matched declaration prefix.
+    const start = m.index + m[0].length
+    const end = src.indexOf('\n', start)
+    if (end < 0) throw new Error(`removeConst(${name}): no line end`)
+    return src.slice(0, m.index) + src.slice(end + 1)
   }
-  // array: match from '[' to matching ']'
-  const open = src.indexOf('[', m.index)
-  let depth = 0, end = -1
-  for (let i = open; i < src.length; i++) {
-    if (src[i] === '[') depth++
-    else if (src[i] === ']') { depth--; if (depth === 0) { end = i + 1; break } }
-  }
-  if (end < 0) return { src, removed: false }
-  // include trailing semicolon
+  const openCh = bracket
+  const closeCh = bracket === '[' ? ']' : bracket === '{' ? '}' : ')'
+  const open = src.indexOf(openCh, m.index)
+  if (open < 0) throw new Error(`removeConst(${name}): unbalanced ${openCh}${closeCh}`)
+  let end = matchingClose(src, open, openCh, closeCh)
+  if (end < 0) throw new Error(`removeConst(${name}): unbalanced ${openCh}${closeCh}`)
   if (src[end] === ';') end++
-  return { src: src.slice(0, m.index) + src.slice(end), removed: true }
+  return src.slice(0, m.index) + src.slice(end)
 }
-for (const [cname, bracket] of [['LOGO_COLORS', true], ['DAY', false]]) {
-  const r = removeConst(client, cname, bracket)
-  client = r.src
-  removed.push(`${cname}:${r.removed ? 'ok' : 'NOT_FOUND'}`)
+
+const removed = []
+for (const fn of DEDUP_FUNCS) {
+  if (countDecl(client, fnDeclRe(fn))) {
+    client = removeFunction(client, fn)
+    removed.push(`${fn}:ok`)
+  } else removed.push(`${fn}:absent`)
+}
+for (const cname of DEDUP_CONSTS) {
+  const cm = constDeclRe(cname).exec(client)
+  if (!cm) { removed.push(`${cname}:absent`); continue }
+  const openIdx = client.indexOf('=', cm.index)
+  const afterEq = client.slice(openIdx + 1).match(/^\s*([\[{(])/)
+  const bracket = afterEq ? afterEq[1] : null // null = scalar constant (e.g. DAY)
+  client = removeConst(client, cname, bracket)
+  removed.push(`${cname}:ok`)
+}
+// No duplicate definition may survive before inlining pure.js.
+for (const fn of DEDUP_FUNCS) {
+  if (countDecl(client, fnDeclRe(fn))) throw new Error(`duplicate definition survived: function ${fn}`)
+}
+for (const cname of DEDUP_CONSTS) {
+  if (countDecl(client, constDeclRe(cname))) throw new Error(`duplicate definition survived: const ${cname}`)
 }
 
 // 3d. Inject pure functions right after the factory opening (before first const React usage
 // is fine since functions are hoisted; place after `let faceRef = null`).
 const anchor = 'let faceRef = null'
-if (client.indexOf(anchor) < 0) throw new Error('inject anchor not found')
-client = client.replace(anchor, anchor + '\n\n    // === inlined pure.js (generated by tools/build.mjs) ===\n' + PURE_INLINE + '\n    // === end pure.js ===')
+assertOnce(client, anchor, 'inject anchor')
+// Callback replacement so `$&`/`$'`/`` $` `` in pure.js are never interpreted.
+client = client.replace(anchor, () => anchor + '\n\n    // === inlined pure.js (generated by tools/build.mjs) ===\n' + PURE_INLINE + '\n    // === end pure.js ===')
 
 // 3e. Inject build info right after the loader opens (before BUILD_INFO is used).
-const infoAnchor = "factory(require) {"
-if (client.indexOf(infoAnchor) < 0) throw new Error('build info anchor not found')
-client = client.replace(infoAnchor, infoAnchor + '\n    ' + BUILD_INFO_DECL)
+const infoAnchor = 'factory(require) {'
+assertOnce(client, infoAnchor, 'build info anchor')
+client = client.replace(infoAnchor, () => infoAnchor + '\n    ' + BUILD_INFO_DECL)
 
-// --- 4. write output + report ---
-write('lib/client.js', client)
+// --- 4. write output + syntax assertion + report ---
+const outFile = path.join(root, 'lib/client.js')
+// Write to a temp file first so a failed syntax check never deletes the last good build.
+const tmpFile = outFile + '.check.mjs' // keep .js/.mjs extension so node --check knows the format
+write('lib/client.js.check.mjs', client)
+try {
+  execFileSync(process.execPath, ['--check', tmpFile], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  fs.renameSync(tmpFile, outFile)
+} catch (e) {
+  try { fs.unlinkSync(tmpFile) } catch {}
+  throw new Error('lib/client.js failed node --check:\n' + (e.stderr || e.message))
+}
 const report = [
   'dsh-my-market build report',
   '  translations: ' + Object.keys(tr).length + ' entries',
   '  pure funcs inlined: ' + PURE_INLINE.length + ' chars',
   '  dedup: ' + removed.join(', '),
+  '  syntax: node --check ok',
   '  output lib/client.js: ' + Buffer.byteLength(client, 'utf8') + ' bytes',
 ].join('\n')
 write('tools/build-report.txt', report)

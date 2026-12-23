@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "My plugin market",
-    "description": "A self-built DSH plugin market prototype: search real DSH plugins on the npm registry and inspect details through chat tools, with no npx/npm needed on any machine.",
+    "description": "A self-built DSH plugin market: search real DSH plugins on the npm registry and GitHub and inspect details through chat tools, with a three-tab Home / Discover / Installed panel in the plugin manager; no npx/npm needed on any machine.",
     "detail": "docs/DETAIL.md"
   }
 }
