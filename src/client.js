@@ -375,6 +375,7 @@ window.__ModuleLoader__.load({
         empty: '输入关键词开始搜索插件。', noResult: '没有找到匹配的插件。', error: '加载失败：',
         weekly: '周下载', weeklyShort: '周下载', open: '打开 npm ↗', detail: '详情', back: '返回', license: '许可证',
         hint: '默认直接读取 npm 公开源；配置插件市场服务器后优先使用，不可用时自动降级',
+        staleTip: '插件市场服务器暂不可达，已自动降级为公开源或缓存数据',
         homeTitle: '热门精选', homeSub: '从 npm 上筛选的 100 个高频 DSH 插件，按实时周下载量排序',
         hot: '热门', curated: '精选',
         discoverTitle: '按用途发现插件', discoverSub: '先选大分类，再按小分类浏览所有可搜索到的 DSH 插件',
@@ -388,6 +389,7 @@ window.__ModuleLoader__.load({
         official: '官方', bundle: '插件包',
         install: '安装', installing: '安装中…', installed: '已安装', viewInstalled: '已在已安装页管理',
         sortBy: '排序', sortHot: '下载量', sortName: '名称', sortUpdated: '更新时间',
+        clearSearch: '清除搜索', filterToggle: '筛选', openSource: '开源',
         favorite: '收藏', unfavorite: '取消收藏', favorites: '我的收藏',
         enable: '启用', disable: '停用', enabling: '处理中…',
         updatedAt: '数据更新于', retry: '重试',
@@ -439,6 +441,7 @@ window.__ModuleLoader__.load({
         // #5 purposes & #7 combined filters
         purposeFilter: '用途标签（多选）', purposeClear: '清空筛选',
         purposeBadge: '主用途',
+        filterPanel: '筛选条件',
         filterVerified: '仅已验证', lifecycleFilter: '维护状态',
         lifecycleAll: '全部状态', lifecycleActive: '活跃', lifecycleAging: '长期未更新',
         lifecycleStale: '维护停滞', lifecycleUnknown: '无法判定',
@@ -475,6 +478,7 @@ window.__ModuleLoader__.load({
         empty: 'Type a keyword to discover plugins.', noResult: 'No plugins matched.', error: 'Load failed: ',
         weekly: 'weekly downloads', weeklyShort: 'wk', open: 'Open on npm ↗', detail: 'Details', back: 'Back', license: 'License',
         hint: 'From the public npm registry by default; a configured market server is used first when available',
+        staleTip: 'Market server unreachable; falling back to public sources or cached data',
         homeTitle: 'Popular picks', homeSub: '100 high-traffic DSH plugins filtered from npm, sorted by live weekly downloads',
         hot: 'Popular', curated: 'Curated',
         discoverTitle: 'Discover by purpose', discoverSub: 'Pick a big group, then narrow by small category across all discoverable DSH plugins',
@@ -488,6 +492,7 @@ window.__ModuleLoader__.load({
         official: 'Official', bundle: 'Bundle',
         install: 'Install', installing: 'Installing…', installed: 'Installed', viewInstalled: 'Managed in Installed tab',
         sortBy: 'Sort', sortHot: 'Downloads', sortName: 'Name', sortUpdated: 'Updated',
+        clearSearch: 'Clear search', filterToggle: 'Filters', openSource: 'Open source',
         favorite: 'Favorite', unfavorite: 'Unfavorite', favorites: 'My favorites',
         enable: 'Enable', disable: 'Disable', enabling: 'Working…',
         updatedAt: 'Updated', retry: 'Retry',
@@ -539,6 +544,7 @@ window.__ModuleLoader__.load({
         // #5 purposes & #7 combined filters
         purposeFilter: 'Purpose tags (multi-select)', purposeClear: 'Clear filters',
         purposeBadge: 'Primary purpose',
+        filterPanel: 'Filter options',
         filterVerified: 'Verified only', lifecycleFilter: 'Maintenance',
         lifecycleAll: 'All states', lifecycleActive: 'Active', lifecycleAging: 'Long unchanged',
         lifecycleStale: 'Stale', lifecycleUnknown: 'Unknown',
@@ -629,12 +635,12 @@ window.__ModuleLoader__.load({
 .dsmm-tabs{position:relative;z-index:1;display:flex;flex-wrap:nowrap;align-items:flex-end;gap:4px 24px;min-height:36px;border-bottom:1px solid var(--dsw-alias-border-l1);margin-bottom:16px;overflow-x:auto;scrollbar-width:none;box-sizing:border-box}
 .dsmm-tabs::-webkit-scrollbar{display:none}
 /* market-pro style tab: subtle bottom-line indicator via ::after + transition */
-.dsmm-tab{position:relative;padding:8px 2px 9px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;font-weight:500;line-height:20px;white-space:nowrap;cursor:pointer;flex:0 0 auto;transition:color var(--ds-transition-duration-fast,120ms) var(--ds-ease-in-out,ease)}
+.dsmm-tab{position:relative;padding:8px 4px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;font-weight:500;line-height:20px;white-space:nowrap;cursor:pointer;flex:0 0 auto;transition:color var(--ds-transition-duration-fast,120ms) var(--ds-ease-in-out,ease)}
 .dsmm-tab::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:2px;background:transparent;transition:background var(--ds-transition-duration-fast,120ms) var(--ds-ease-in-out,ease)}
 .dsmm-tab:hover{color:var(--dsw-alias-label-secondary)}
 .dsmm-tab.active{color:var(--dsw-alias-brand-primary)}
 .dsmm-tab.active::after{background:var(--dsw-alias-brand-primary)}
-.dsmm-bar{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.dsmm-bar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .dsmm-input{flex:1 1 160px;min-width:0;padding:8px 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;outline:none}
 .dsmm-input:focus{border-color:var(--dsw-alias-brand-primary)}
 .dsmm-btn{padding:8px 16px;border-radius:8px;border:1px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);color:#fff;font-size:13px;cursor:pointer;white-space:nowrap;flex:0 0 auto}
@@ -646,59 +652,58 @@ window.__ModuleLoader__.load({
 .dsmm-btn:not(.secondary){background:#2f6add!important;border-color:#2f6add!important;color:#fff!important}
 .dsmm-btn:not(.secondary):hover{background:#2456c9!important}
 .dsmm-btn:not(.secondary):focus-visible{outline:2px solid #2f6add;outline-offset:2px}
-.dsmm-hint{color:var(--dsw-alias-label-secondary);font-size:12px;margin:0 0 14px}
-.dsmm-list{display:flex;flex-direction:column;gap:10px;min-width:0}
-.dsmm-card{padding:12px 14px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0}
+.dsmm-hint{color:var(--dsw-alias-label-secondary);font-size:12px;margin:0 0 12px}
+.dsmm-list{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dsmm-card{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-bg-layer-1);min-width:0}
 .dsmm-title{font-weight:600;font-size:14px;margin:0 0 4px;word-break:break-word;overflow-wrap:anywhere}
-.dsmm-ver{color:var(--dsw-alias-brand-primary);font-weight:500;margin-left:6px}
+.dsmm-ver{color:var(--dsw-alias-brand-primary);font-weight:500;margin-left:8px}
 .dsmm-desc{color:var(--dsw-alias-label-secondary);margin:0 0 8px;font-size:12.5px;word-break:break-word}
-.dsmm-meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dsmm-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .dsmm-link{color:var(--dsw-alias-brand-primary);text-decoration:none;cursor:pointer}
 .dsmm-link:hover{text-decoration:underline}
-.dsmm-install-btn{color:var(--dsw-alias-brand-primary);background:transparent;border:1px solid var(--dsw-alias-brand-primary);border-radius:6px;padding:2px 9px;font-size:11.5px;cursor:pointer;white-space:nowrap}
+.dsmm-install-btn{color:var(--dsw-alias-brand-primary);background:transparent;border:1px solid var(--dsw-alias-brand-primary);border-radius:8px;padding:4px 8px;font-size:11.5px;cursor:pointer;white-space:nowrap}
 .dsmm-install-btn:hover{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14))}
 .dsmm-install-btn:disabled{opacity:.5;cursor:default}
-.dsmm-installed{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:6px;font-size:11.5px;white-space:nowrap;color:var(--dsw-alias-state-success-primary,#3fb950);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);cursor:default}
-.dsmm-toast{margin:10px 0;padding:9px 12px;border-radius:8px;font-size:12.5px;border:1px solid var(--dsw-alias-border-l1);word-break:break-word}
+.dsmm-installed{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:8px;font-size:11.5px;white-space:nowrap;color:var(--dsw-alias-state-success-primary,#3fb950);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);cursor:default}
+.dsmm-toast{margin:12px 0;padding:8px 12px;border-radius:8px;font-size:12.5px;border:1px solid var(--dsw-alias-border-l1);word-break:break-word}
 .dsmm-toast.ok{color:var(--dsw-alias-state-success-primary,#3fb950)}
 .dsmm-toast.bad{color:var(--dsw-alias-state-error-primary)}
-.dsmm-confirm{padding:14px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);margin:10px 0;min-width:0}
-.dsmm-confirm-title{font-weight:600;font-size:14px;margin:0 0 10px}
+.dsmm-confirm{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-bg-layer-1);margin:12px 0;min-width:0}
+.dsmm-confirm-title{font-weight:600;font-size:14px;margin:0 0 8px}
 .dsmm-plan-list{list-style:none;margin:0 0 12px;padding:0;max-height:220px;overflow-y:auto}
-.dsmm-plan-list li{padding:6px 0;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:12.5px;word-break:break-word}
+.dsmm-plan-list li{padding:8px 0;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:12.5px;word-break:break-word}
 .dsmm-plan-list li b{color:var(--dsw-alias-label-primary)}
 .dsmm-plan-ver{color:var(--dsw-alias-brand-primary)}
-.dsmm-progress{padding:8px 12px;border-radius:8px;background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.12));color:var(--dsw-alias-brand-primary);font-size:12.5px;margin:10px 0}
+.dsmm-progress{padding:8px 12px;border-radius:8px;background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.12));color:var(--dsw-alias-brand-primary);font-size:12.5px;margin:12px 0}
 .dsmm-progress{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dsmm-loadline{height:3px;border-radius:3px;background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14));overflow:hidden;margin:0 0 12px}
 .dsmm-loadline > i{display:block;height:100%;background:var(--dsw-alias-brand-primary);border-radius:3px;transition:width .4s ease}
-.dsmm-stage{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12.5px;margin:0 0 10px}
+.dsmm-stage{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12.5px;margin:0 0 12px}
 .dsmm-stage .dsmm-pct{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary)}
 .dsmm-spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.25));border-top-color:var(--dsw-alias-brand-primary);border-radius:50%;animation:dsmm-spin .7s linear infinite;flex:none}
 @keyframes dsmm-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.dsmm-spinner{animation:none}}
-.dsmm-empty{padding:40px 16px;text-align:center;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;align-items:center;gap:10px}
+.dsmm-empty{padding:40px 16px;text-align:center;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;align-items:center;gap:12px}
 .dsmm-empty-icon{font-size:34px;line-height:1;opacity:.7;filter:grayscale(.3)}
 .dsmm-empty-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dsmm-empty-sub{font-size:12px;color:var(--dsw-alias-label-tertiary);max-width:360px;line-height:1.6}
 .dsmm-err{color:var(--dsw-alias-state-error-primary);word-break:break-word}
-.dsmm-detail{padding:14px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);margin-top:12px;min-width:0}
-.dsmm-detail h3{margin:0 0 10px;font-size:15px;word-break:break-word;overflow-wrap:anywhere}
+.dsmm-detail{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-bg-layer-1);margin-top:12px;min-width:0}
+.dsmm-detail h3{margin:0 0 8px;font-size:15px;word-break:break-word;overflow-wrap:anywhere}
 .dsmm-kv{margin:4px 0;font-size:12.5px;word-break:break-word;overflow-wrap:anywhere}
-.dsmm-kv b{color:var(--dsw-alias-label-secondary);font-weight:500;margin-right:6px}
+.dsmm-kv b{color:var(--dsw-alias-label-secondary);font-weight:500;margin-right:8px}
 .dsmm-actions{display:flex;gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap}
 /* installed view — aligned with dsh-market-pro's card language */
 .dsmm-filterbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:12px}
 .dsmm-filter-actions{display:flex;align-items:center;flex:1 1 320px;gap:8px;margin-left:auto;min-width:0}
-.dsmm-instcard{padding:16px;min-height:150px;gap:10px;display:flex;flex-direction:column}
-.dsmm-instcard .dsmm-feat-head{display:flex;align-items:center;gap:10px;min-width:0}
+.dsmm-instcard{padding:16px;min-height:152px;gap:12px;display:flex;flex-direction:column}
+.dsmm-instcard .dsmm-feat-head{display:flex;align-items:center;gap:8px;min-width:0}
 .dsmm-instcard .dsmm-feat-name{font-size:14px;line-height:20px}
 .dsmm-inststate{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:500}
 .dsmm-inststate[data-state='running']{color:var(--dsw-alias-state-success-primary,var(--dsw-alias-state-business-primary))}
 .dsmm-inststate[data-state='disabled'],.dsmm-inststate[data-state='unregistered']{color:var(--dsw-alias-label-tertiary)}
 .dsmm-inststate[data-state='failed'],.dsmm-inststate[data-state='incompatible'],.dsmm-inststate[data-state='readFailed']{color:var(--dsw-alias-state-error-primary)}
 .dsmm-inststate[data-state='updatable']{color:var(--dsw-alias-state-business-primary)}
-.dsmm-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;line-height:17px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dsmm-tag{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:11px;line-height:17px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
 .dsmm-tag.biz{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary)}
 .dsmm-instcard .dsmm-feat-desc{-webkit-line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
 .dsmm-instcard .dsmm-feat-foot{margin-top:auto;padding-top:2px}
@@ -709,123 +714,136 @@ window.__ModuleLoader__.load({
 .dsmm-page-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;width:100%;padding:0 clamp(12px,3vw,28px) clamp(16px,3vw,28px);box-sizing:border-box;overscroll-behavior:contain}
 .dsmm-page-scroll > .dsmm-root{max-width:1100px;margin:0 auto}
 /* market-pro headingRow: 20px/28px title with a baseline-aligned version fact + trailing actions */
-.dsmm-page-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;min-width:0;margin:0 0 4px;font-size:20px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.dsmm-page-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;min-width:0;margin:0 0 4px;font-size:20px;line-height:28px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dsmm-version{font-size:12px;font-weight:400;color:var(--dsw-alias-label-tertiary)}
 .dsmm-heading-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-width:0}
 .dsmm-heading-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:auto}
 .dsmm-home-sub{margin:0 0 20px;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
-.dsmm-cat{margin-bottom:22px}
-.dsmm-cat-title{font-size:14px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:8px}
-/* market-pro cards: two equal columns, rows stretch; cards use host settings-card material */
-.dsmm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:10px;margin:0;padding:0;list-style:none}
-@media (max-width:680px){.dsmm-grid{grid-template-columns:minmax(0,1fr)}}
-/* Market-Pro style card: host settings-card material + 20px radius. */
-.dsmm-feat{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px;border:0.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-3));transition:transform .16s var(--ds-ease-in-out,ease),box-shadow .16s var(--ds-ease-in-out,ease),border-color .16s var(--ds-ease-in-out,ease)}
+.dsmm-cat{margin-bottom:24px}
+.dsmm-cat-title{font-size:14px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:8px}
+/* market-pro cards: fluid columns, rows stretch; cards use host settings-card material */
+.dsmm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));align-items:stretch;gap:12px;margin:0;padding:0;list-style:none}
+@media (max-width:900px){.dsmm-grid{grid-template-columns:minmax(0,1fr)}}
+/* Market-Pro style card: host settings-card material + 14px radius + 1px unified stroke. */
+.dsmm-feat{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-3));transition:border-color .16s ease}
 /* Subtle hover: only a faint border tint, no lift/shadow, so cards stay visually consistent. */
 .dsmm-feat:hover{border-color:var(--dsw-alias-brand-primary-alpha-24,rgba(79,140,255,.24))}
-@media (prefers-reduced-motion:reduce){.dsmm-feat{transition:none}}
-.dsmm-feat-ident{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.dsmm-feat-ident{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 /* catalog-card name: clamp to 2 lines like market-pro, so long names don't break the row */
 .dsmm-feat-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden;overflow-wrap:anywhere;font-weight:600;font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary);word-break:break-word}
 .dsmm-pkgname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}
-.dsmm-badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:11px;line-height:17px;font-weight:500;white-space:nowrap;background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-secondary)}
-.dsmm-dl{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;line-height:17px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums;background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-secondary)}
+.dsmm-badge{display:inline-flex;align-items:center;padding:0 8px;border-radius:999px;font-size:11px;line-height:24px;font-weight:400;white-space:nowrap;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.dsmm-dl{font-size:11px;font-weight:400;white-space:normal;background:transparent;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
 .dsmm-feat-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary);margin:0}
 .dsmm-clamp[tabindex='0']{cursor:help}
 .dsmm-clamp[tabindex='0']:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.dsmm-feat-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.dsmm-feat-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
+.dsmm-feat-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.dsmm-feat-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:0}
 .dsmm-cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,170px),1fr));gap:12px}
-.dsmm-cat-card{padding:16px;border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));cursor:pointer;display:flex;flex-direction:column;gap:7px;min-width:0;transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}
+.dsmm-cat-card{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));cursor:pointer;display:flex;flex-direction:column;gap:8px;min-width:0;transition:border-color .16s ease}
 .dsmm-cat-card:hover{border-color:var(--dsw-alias-brand-primary-alpha-24,rgba(79,140,255,.24))}
-@media (hover:none){.dsmm-cat-card:hover{transform:none}}
-@media (prefers-reduced-motion:reduce){.dsmm-cat-card{transition:none}.dsmm-cat-card:hover{transform:none}}
 .dsmm-cat-card-name{font-weight:600;font-size:14px;color:var(--dsw-alias-label-primary);word-break:break-word}
 .dsmm-cat-card-sub{font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-word}
-.dsmm-dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;flex:0 0 auto}
+.dsmm-dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:8px;flex:0 0 auto}
 .dsmm-dot.on{background:var(--dsw-alias-state-success-primary,#3fb950)}
 .dsmm-dot.off{background:var(--dsw-alias-label-secondary)}
 .dsmm-result-bar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap;min-width:0}
 /* Sticky back row in Discover results: stays reachable while scrolling deep. */
-.dsmm-sticky-bar{position:sticky;top:0;z-index:5;padding:10px 0;margin:-10px 0 12px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-body,#1e1e1e));border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dsmm-sticky-bar{position:sticky;top:0;z-index:5;padding:12px 0;margin:-12px 0 12px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-body,#1e1e1e));border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dsmm-sort{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
-.dsmm-sort-btn{padding:4px 10px;border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font-size:11.5px;cursor:pointer;white-space:nowrap}
+.dsmm-sort-btn{padding:4px 8px;border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font-size:11.5px;cursor:pointer;white-space:nowrap}
 .dsmm-sort-btn.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14));border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);font-weight:600}
-.dsmm-logo{width:30px;height:30px;border-radius:7px;flex:0 0 auto;object-fit:cover;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1)}
-.dsmm-logo-fb{width:30px;height:30px;border-radius:7px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;color:#fff;background:linear-gradient(135deg,#4f8cff,#7b5cff)}
-.dsmm-feat-head{display:flex;align-items:center;gap:9px;min-width:0}
+.dsmm-logo{width:30px;height:30px;border-radius:7px;flex:0 0 auto;object-fit:cover;background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2));border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1))}
+.dsmm-logo-fb{width:30px;height:30px;border-radius:7px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#fff;background:linear-gradient(135deg,#4f8cff,#7b5cff)}
+.dsmm-feat-head{display:flex;align-items:center;gap:8px;min-width:0}
 .dsmm-feat-head .dsmm-feat-name{flex:1;min-width:0}
-/* Hot marker is a subtle text badge in the meta row, not a special border —
-   keeps every card visually consistent. */
+/* Hot marker is a low-key text pill in the meta row, not a special border —
+    keeps every card visually consistent. */
 .dsmm-star{border:none;background:transparent;cursor:pointer;font-size:15px;line-height:1;padding:2px;color:var(--dsw-alias-label-secondary);flex:0 0 auto}
 .dsmm-star.on{color:#f5a623}
-.dsmm-src{font-size:10.5px;padding:2px 7px;border-radius:20px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.dsmm-src{font-size:10.5px;padding:2px 8px;border-radius:20px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .dsmm-updated{font-size:11px;color:var(--dsw-alias-label-secondary);margin:-8px 0 12px}
-.dsmm-toggle{padding:3px 10px;border-radius:6px;font-size:11.5px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dsmm-toggle{padding:4px 8px;border-radius:8px;font-size:11.5px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dsmm-toggle.on{color:var(--dsw-alias-state-success-primary,#3fb950);border-color:var(--dsw-alias-state-success-primary,#3fb950)}
-.dsmm-skel{position:relative;overflow:hidden;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:12px 14px;min-height:74px}
+.dsmm-skel{position:relative;overflow:hidden;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));border-radius:var(--dsw-radius-xl,14px);padding:16px;min-height:76px}
 .dsmm-skel::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--dsw-alias-brand-primary-alpha-8,rgba(128,128,128,.12)),transparent);animation:dsmm-shimmer 1.3s infinite}
 @keyframes dsmm-shimmer{100%{transform:translateX(100%)}}
-.dsmm-pagination{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;margin:16px 0 4px}
+.dsmm-pagination{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin:16px 0 4px;font-variant-numeric:tabular-nums}
 .dsmm-pageRange{font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .dsmm-pageNumber{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .dsmm-pageBtn{width:30px;height:30px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .dsmm-pageBtn:disabled{opacity:.4;cursor:default}
-.dsmm-crash{padding:16px;border-radius:10px;border:1px solid var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-layer-1);margin:10px 0}
-.dsmm-crash h3{margin:0 0 6px;font-size:14px;color:var(--dsw-alias-state-error-primary)}
+.dsmm-crash{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-bg-layer-1);margin:12px 0}
+.dsmm-crash h3{margin:0 0 8px;font-size:14px;color:var(--dsw-alias-state-error-primary)}
 .dsmm-crash p{margin:4px 0;font-size:12.5px;color:var(--dsw-alias-label-secondary);word-break:break-word}
-.dsmm-crash pre{max-height:180px;overflow:auto;font-size:11px;background:var(--dsw-alias-bg-layer-2);padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
-.dsmm-skel-line{height:10px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);margin:6px 0}
+.dsmm-crash pre{max-height:180px;overflow:auto;font-size:11px;background:var(--dsw-alias-bg-layer-2);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+.dsmm-skel-line{height:10px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);margin:8px 0}
 .dsmm-skel-line.w60{width:60%}.dsmm-skel-line.w40{width:40%}
-.dsmm-retry{margin-top:10px}
+.dsmm-retry{margin-top:12px}
 /* ---- detail page: cover banner + info + README ---- */
 .dsmm-detail-page{display:flex;flex-direction:column;gap:16px;min-width:0}
-.dsmm-cover{position:relative;width:100%;height:180px;border-radius:14px;overflow:hidden;background:linear-gradient(135deg,#2f6add,#7b5cff);display:flex;align-items:flex-end;padding:20px;box-sizing:border-box}
-.dsmm-cover-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55}
-.dsmm-cover-shade{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.72),rgba(0,0,0,.05))}
-.dsmm-cover-title{position:relative;display:flex;align-items:center;gap:12px;color:#fff;font-size:clamp(18px,3vw,26px);font-weight:700;word-break:break-word;overflow-wrap:anywhere;text-shadow:0 1px 4px rgba(0,0,0,.5)}
-.dsmm-cover-title .dsmm-logo,.dsmm-cover-title .dsmm-logo-fb{width:52px;height:52px;border-radius:14px;font-size:24px;border:2px solid rgba(255,255,255,.85);box-shadow:0 3px 10px rgba(0,0,0,.35)}
+.dsmm-cover{position:relative;width:100%;border-radius:var(--dsw-radius-xl,14px);overflow:hidden;border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));display:flex;align-items:center;padding:16px;box-sizing:border-box}
+.dsmm-cover-title{position:relative;display:flex;align-items:center;gap:12px;color:var(--dsw-alias-label-primary);font-size:clamp(18px,3vw,22px);font-weight:600;word-break:break-word;overflow-wrap:anywhere}
+.dsmm-cover-title .dsmm-logo,.dsmm-cover-title .dsmm-logo-fb{width:48px;height:48px;border-radius:var(--dsw-radius-xl,14px);font-size:20px;border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1))}
 .dsmd-head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .dsmd-head-main{flex:1 1 200px;min-width:0}
-.dsmd-name{font-size:18px;font-weight:700;color:var(--dsw-alias-label-primary);word-break:break-word;overflow-wrap:anywhere;margin:0}
+.dsmd-name{font-size:18px;font-weight:600;color:var(--dsw-alias-label-primary);word-break:break-word;overflow-wrap:anywhere;margin:0}
 .dsmd-sub{font-size:12.5px;color:var(--dsw-alias-label-secondary);margin:4px 0 0;line-height:1.5}
-.dsmd-tags{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
-.dsmd-tag{font-size:11px;padding:3px 9px;border-radius:20px;background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14));color:var(--dsw-alias-brand-primary)}
-.dsmd-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr));gap:8px;margin-top:14px}
-.dsmd-fact{padding:12px 14px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));transition:border-color .16s ease,transform .16s ease}
+.dsmd-tags{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0}
+.dsmd-tag{font-size:11px;padding:4px 8px;border-radius:20px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.dsmd-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr));gap:8px;margin-top:12px}
+.dsmd-fact{padding:16px;border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));transition:border-color .16s ease}
 .dsmd-fact:hover{border-color:var(--dsw-alias-brand-primary-alpha-24,rgba(79,140,255,.24))}
-.dsmd-fact b{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--dsw-alias-label-tertiary);font-weight:600;margin-bottom:4px}
+.dsmd-fact b{display:block;font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary);margin-bottom:4px}
 .dsmd-fact span{font-size:13px;color:var(--dsw-alias-label-primary);word-break:break-word;overflow-wrap:anywhere}
 .dsmd-section-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary);margin:4px 0 0;display:flex;align-items:center;gap:8px}
 .dsmd-section-title::before{content:'';width:3px;height:14px;border-radius:2px;background:var(--dsw-alias-brand-primary)}
-.dsmd-readme{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:18px 20px;max-height:520px;overflow-y:auto;line-height:1.75;min-width:0;scrollbar-width:thin}
+.dsmd-readme{border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-bg-layer-1);padding:16px 20px;line-height:1.75;min-width:0}
+.dsmd-readme pre{max-height:240px;overflow:auto;scrollbar-width:thin}
 .dsmd-readme .h:first-child{margin-top:0}
 .dsmd-readme a{text-decoration:underline;text-underline-offset:2px}
 .dsmd-readme a:hover{opacity:.8}
 .dsmd-readme .p + .p{margin-top:8px}
-.dsmd-readme .h{font-weight:700;color:var(--dsw-alias-label-primary);margin:14px 0 6px;word-break:break-word;overflow-wrap:anywhere}
+.dsmd-readme .h{font-weight:600;color:var(--dsw-alias-label-primary);margin:16px 0 8px;word-break:break-word;overflow-wrap:anywhere}
 .dsmd-readme .h1{font-size:18px}.dsmd-readme .h2{font-size:16px}.dsmd-readme .h3{font-size:14px}
-.dsmd-readme .p{font-size:12.5px;color:var(--dsw-alias-label-primary);margin:6px 0;word-break:break-word;overflow-wrap:anywhere}
-.dsmd-readme .li{font-size:12.5px;color:var(--dsw-alias-label-primary);margin:3px 0 3px 16px;word-break:break-word;overflow-wrap:anywhere}
+.dsmd-readme .p{font-size:12.5px;color:var(--dsw-alias-label-primary);margin:8px 0;word-break:break-word;overflow-wrap:anywhere}
+.dsmd-readme .li{font-size:12.5px;color:var(--dsw-alias-label-primary);margin:4px 0 4px 16px;word-break:break-word;overflow-wrap:anywhere}
 .dsmd-readme .imgcap{font-size:11px;color:var(--dsw-alias-label-secondary);font-style:italic}
 .dsmd-readme a{color:var(--dsw-alias-brand-primary)}
 .dsmd-readme code{font-size:11.5px;background:var(--dsw-alias-bg-layer-2);padding:1px 4px;border-radius:4px;word-break:break-all}
 /* Low-key text pills (no special borders / color bars) shared by verified,
    lifecycle, purpose and personal-rating indicators. */
-.dsmm-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;line-height:17px;border:0;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);white-space:nowrap}
-button.dsmm-pill{cursor:pointer;font:inherit;font-size:11px;line-height:17px}
+.dsmm-pill{display:inline-flex;align-items:center;padding:0 8px;border-radius:999px;font-size:11px;line-height:24px;border:0;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);white-space:nowrap}
+button.dsmm-pill{cursor:pointer;font:inherit;font-size:11px;line-height:24px}
 button.dsmm-pill:hover{color:var(--dsw-alias-label-primary)}
 button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.14));color:var(--dsw-alias-brand-primary);font-weight:600}
-.dsmm-filter-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px}
-.dsmm-filter-label{font-size:11.5px;color:var(--dsw-alias-label-tertiary);margin-right:2px}
+.dsmm-filter-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+.dsmm-filter-label{font-size:11.5px;color:var(--dsw-alias-label-tertiary);margin-right:4px}
 .dsmm-hit{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,140,255,.18));color:var(--dsw-alias-label-primary);border-radius:3px;padding:0 1px}
-.dsmm-rate-btn{border:0;background:transparent;cursor:pointer;padding:0 2px;font-size:15px;line-height:1;color:var(--dsw-alias-label-tertiary)}
+.dsmm-rate-btn{border:0;background:transparent;cursor:pointer;padding:0 4px;font-size:15px;line-height:1;color:var(--dsw-alias-label-tertiary)}
 .dsmm-rate-btn.on{color:#f5a623}
-.dsmm-fold{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;margin:14px 0}
+.dsmm-fold{border:1px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-bg-layer-1);padding:12px 16px;margin:12px 0}
 .dsmm-fold summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
-.dsmm-fold pre{max-height:220px;overflow:auto;font-size:11px;background:var(--dsw-alias-bg-layer-2);padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+.dsmm-fold pre{max-height:220px;overflow:auto;font-size:11px;background:var(--dsw-alias-bg-layer-2);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+@media (prefers-reduced-motion:reduce){.dsmm-feat,.dsmm-cat-card,.dsmd-fact,.dsmm-spinner,.dsmm-skel::after{transition:none;animation:none}}
 `
     function fmt(n) { return typeof n === 'number' ? n.toLocaleString() : '—' }
+    // #5 compact counts: zh uses 万/亿, en uses M/K; <10000 keeps thousands separators.
+    // Defined here (not pure.js) so build.mjs never dedups it away; name avoids DEDUP_FUNCS.
+    function formatCompactCount(n) {
+      const s = String(n == null ? '' : n).trim().replace(/,/g, '')
+      const v = Number(s)
+      if (!s || !Number.isFinite(v)) return '—'
+      const abs = Math.abs(v)
+      const trim = x => String(x).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+      if (abs < 10000) return v.toLocaleString(isEn() ? 'en-US' : 'zh-CN')
+      if (isEn()) {
+        if (abs >= 1e6) return trim(Math.floor(v / 1e4) / 100) + 'M'
+        return trim(Math.floor(v / 100) / 10) + 'K'
+      }
+      if (abs >= 1e8) return trim(Math.floor(v / 1e6) / 100) + '亿'
+      return trim(Math.floor(v / 1000) / 10) + '万'
+    }
     // Version label from build info (injected at build time), never hardcoded.
     function versionLabel() {
       const b = (typeof __BUILD_INFO__ !== 'undefined') ? __BUILD_INFO__ : {}
@@ -859,16 +877,11 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       if (avatar) return h('img', Object.assign({ className: 'dsmm-logo', src: avatar, alt: '' }, IMG_ATTRS))
       return letterTile(name)
     }
-    // Icon fallback chain: provided avatar -> GitHub owner avatar -> letter tile.
+    // #10 immediate letter-tile fallback: never leave an empty broken-image box.
     function PackageLogo({ name, avatar }) {
-      const chain = []
-      if (avatar) chain.push(avatar)
-      const oa = ownerAvatar(name)
-      if (oa && chain.indexOf(oa) < 0) chain.push(oa)
-      const [step, setStep] = useState(0)
-      const src = chain[step]
-      if (src) return h('img', Object.assign({ className: 'dsmm-logo', src, alt: '', key: src,
-        onError: () => setStep(s => s + 1) }, IMG_ATTRS))
+      const [failed, setFailed] = useState(false)
+      if (avatar && !failed) return h('img', Object.assign({ className: 'dsmm-logo', src: avatar, alt: '', key: avatar,
+        onError: () => setFailed(true) }, IMG_ATTRS))
       return letterTile(name)
     }
     const FAV_KEY = 'dsh-my-market:favorites'
@@ -1043,12 +1056,23 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       }
       return a.sort((x, y) => numOr0(y.weekly) - numOr0(x.weekly))
     }
-    function EmptyState({ icon, title, sub, action }) {
+    // #15 empty-state guidance: optional clear-filters / show-all actions.
+    function EmptyState({ icon, title, sub, action, onClearFilters, onShowAll, t }) {
       return h('div', { className: 'dsmm-empty' },
         h('div', { className: 'dsmm-empty-icon', 'aria-hidden': 'true' }, icon || '📦'),
         h('div', { className: 'dsmm-empty-title' }, title),
         sub && h('div', { className: 'dsmm-empty-sub' }, sub),
-        action)
+        action,
+        (onClearFilters || onShowAll) && h('div', { className: 'dsmm-actions', style: { marginBottom: 0, justifyContent: 'center' } },
+          onClearFilters && h('button', { className: 'dsmm-btn secondary', onClick: onClearFilters }, t.purposeClear),
+          onShowAll && h('button', { className: 'dsmm-btn secondary', onClick: onShowAll }, t.allPlugins)))
+    }
+    // #15 inline × button inside a search field; clears q and resets pagination.
+    function SearchClear({ value, onClear, label }) {
+      if (!value) return null
+      return h('button', { type: 'button', className: 'dsmm-link', 'aria-label': label, title: label,
+        style: { border: 0, background: 'transparent', cursor: 'pointer', padding: '0 8px', fontSize: 16, lineHeight: 1, color: 'var(--dsw-alias-label-tertiary)' },
+        onClick: onClear }, '×')
     }
     function Skeletons({ count }) {
       return h('div', { className: 'dsmm-grid' }, Array.from({ length: Math.min(count || 8, 12) }, (_, i) =>
@@ -1585,7 +1609,9 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         }
         return () => { alive = false }
       }, [p.name, p.description])
-      return h('div', { className: 'dsmm-feat' + (hot ? ' hot' : ''), key: p.name },
+      const secondaryMeta = ['· ' + formatCompactCount(p.weekly) + ' ' + t.weeklyShort,
+        p.license ? t.openSource : '', source || ''].filter(Boolean).join(' · ')
+      return h('div', { className: 'dsmm-feat', key: p.name },
         // head: logo + vertical identity (name / package id) + star
         h('div', { className: 'dsmm-feat-head' },
           h(PackageLogo, { name: p.name, avatar: p.avatar }),
@@ -1597,9 +1623,10 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             null),
           h('button', { className: 'dsmm-star' + (fav ? ' on' : ''), title: fav ? t.unfavorite : t.favorite,
             onClick: () => toggleFavorite(p.name) }, fav ? '★' : '☆')),
-        // meta: category pill + downloads pill + source
+        // meta (#4): primary category pill + low-key status pills; downloads /
+        // open-source / source share one low-contrast plain-text line below.
         h('div', { className: 'dsmm-feat-meta' },
-          hot && h('span', { className: 'dsmm-tag biz' }, '🔥 ' + t.hot),
+          hot && h('span', { className: 'dsmm-pill' }, t.hot),
           h('span', { className: 'dsmm-badge' }, p.category || (isEn() ? 'Plugin' : '插件')),
           pkLabel && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, pkLabel),
           vi.verified
@@ -1607,8 +1634,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             : vi.audit && h('span', { className: 'dsmm-pill', title: t.auditOnlyTip }, t.auditOnlyBadge),
           h(LifecyclePill, { p, t }),
           myRate > 0 && h('span', { className: 'dsmm-pill', title: t.myRatingTip }, '★ ' + myRate + '/5'),
-          h('span', { className: 'dsmm-dl' }, '↓ ' + fmt(p.weekly) + ' ' + t.weeklyShort),
-          source && h('span', { className: 'dsmm-src' }, source)),
+          h('span', { className: 'dsmm-dl' }, secondaryMeta)),
         // description (2-line clamp, focusable tooltip only when actually clipped)
         desc && (terms.length
           ? h('p', { className: 'dsmm-feat-desc' }, h(HighlightText, { text: desc, terms }))
@@ -1668,7 +1694,6 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       if (detail.error) return h('div', { className: 'dsmm-detail' },
         h('div', { className: 'dsmm-actions dsmm-sticky-bar' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
         h('div', { className: 'dsmm-err' }, detail.error))
-      const coverSrc = detail.cover || ''
       const vi = verifiedInfoOf(detail)
       const pk = primaryPurposeOf(detail)
       const pkLabel = pk ? purposeLabel(pk, isEn()) : ''
@@ -1679,14 +1704,11 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const isGit = detail.update === 'git'
       return h('div', { className: 'dsmm-detail-page' },
         h('div', { className: 'dsmm-actions dsmm-sticky-bar' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
-        // Cover banner — gradient derived from the package name so each plugin feels distinct
-        (() => { const [ca, cb] = LOGO_COLORS[hashOf(detail.name) % LOGO_COLORS.length]; return
-        h('div', { className: 'dsmm-cover', style: { background: `linear-gradient(135deg,${ca},${cb})` } },
-          coverSrc && h('img', { className: 'dsmm-cover-img', src: coverSrc, alt: '', onError: e => { e.target.style.display = 'none' } }),
-          h('div', { className: 'dsmm-cover-shade' }),
+        // Detail header — same calm settings-card material as plugin cards (#1)
+        h('div', { className: 'dsmm-cover' },
           h('div', { className: 'dsmm-cover-title' },
-            h(PackageLogo, { name: detail.name, avatar: detail.avatar || coverSrc }),
-            h('span', null, detail.name))); })(),
+            h(PackageLogo, { name: detail.name, avatar: detail.avatar }),
+            h('span', null, detail.name))),
         // Head: name + description + install button
         h('div', { className: 'dsmd-head' },
           h('div', { className: 'dsmd-head-main' },
@@ -1771,6 +1793,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const [favOnly, setFavOnly] = useState(init ? init.favOnly : false)
       const [fromServer, setFromServer] = useState(init ? init.fromServer : false)
       const [reloadKey, setReloadKey] = useState(0)
+      const [hintOpen, setHintOpen] = useState(false)
       useEffect(() => {
         if (onState) onState({ view: 'home', items, status, err, sort, favOnly, fromServer })
       }, [items, status, err, sort, favOnly, fromServer])
@@ -1815,19 +1838,29 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         ? new Date(catalogCache.updatedAt).toLocaleString() + (catalogCache.stale ? t.staleCached : '') : ''
       return h('div', null,
         h('div', { className: 'dsmm-heading-row' },
-          // Version is shown once in the MarketPage top bar; keep only a tooltip here.
-          h('h2', { className: 'dsmm-page-title', title: versionLabel() }, t.homeTitle),
+          // #6: version + data-source explanation are behind a discreet ⓘ toggle.
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+            h('h2', { className: 'dsmm-page-title', title: versionLabel(), style: { margin: 0 } }, t.homeTitle),
+            h('button', { type: 'button', className: 'dsmm-link', title: t.hint, 'aria-label': t.hint,
+              'aria-expanded': hintOpen ? 'true' : 'false',
+              style: { border: 0, background: 'transparent', padding: 0, font: 'inherit', fontSize: 13,
+                color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', flex: '0 0 auto' },
+              onClick: () => setHintOpen(v => !v) }, 'ⓘ')),
           h('div', { className: 'dsmm-heading-actions' },
             h('span', { className: 'dsmm-src' }, src),
             h('button', { className: 'dsmm-sort-btn' + (favOnly ? ' on' : ''), 'aria-pressed': favOnly ? 'true' : 'false', onClick: () => setFavOnly(v => !v) }, '★ ' + t.favorites))),
         h('p', { className: 'dsmm-home-sub' }, t.homeSub),
+        hintOpen && h('p', { className: 'dsmm-hint', style: { margin: '8px 0 0' }, role: 'note' }, t.hint),
+        catalogCache && catalogCache.stale && h('p', { className: 'dsmm-hint', style: { margin: '8px 0 0' }, role: 'status' }, t.staleTip),
         updated && h('p', { className: 'dsmm-updated' }, t.updatedAt + ': ' + updated),
         status !== 'error' && h(SortBar, { sort, setSort, t, items: shown }),
         status === 'loading' ? h(StageProgress, { t })
           : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err),
               h('div', null, h('button', { className: 'dsmm-btn secondary dsmm-retry', onClick: () => setReloadKey(n => n + 1) }, t.retry)))
           : shown.length === 0 ? h(EmptyState, { icon: favOnly ? '⭐' : '🔍', title: favOnly ? (isEn() ? 'No favorites yet' : '还没有收藏') : t.noResult,
-              sub: favOnly ? (isEn() ? 'Star a plugin to pin it here.' : '点插件卡片右上角的星标，就能把它固定到这里。') : (isEn() ? 'Try a different keyword or browse Discover.' : '换个关键词，或去「发现」页按分类浏览。') })
+              sub: favOnly ? (isEn() ? 'Star a plugin to pin it here.' : '点插件卡片右上角的星标，就能把它固定到这里。') : (isEn() ? 'Try a different keyword or browse Discover.' : '换个关键词，或去「发现」页按分类浏览。'),
+              t, onClearFilters: favOnly ? () => setFavOnly(false) : undefined,
+              onShowAll: favOnly ? undefined : () => setFavOnly(false) })
           : h('div', { className: 'dsmm-grid' }, shown.map(p => h(PluginCard, {
               key: p.name, p, t, onDetail, onInstall, source: src,
               installed: isInstalled && isInstalled(p.name),
@@ -1853,13 +1886,14 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const [selectedPurposes, setSelectedPurposes] = useState(init ? init.selectedPurposes : [])
       const [verifiedOnly, setVerifiedOnly] = useState(init ? init.verifiedOnly : false)
       const [lifecycle, setLifecycle] = useState(init ? init.lifecycle : 'all')
+      const [filtersOpen, setFiltersOpen] = useState(init && init.filtersOpen ? true : false)
       const [, force] = useState(0)
       const reqRef = useRef(0)
       // Report current view state so entering detail can snapshot it and restore
       // the exact big group / small category / keyword / page / filters on back.
       useEffect(() => {
-        if (onState) onState({ view: 'discover', active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
-      }, [active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
+        if (onState) onState({ view: 'discover', active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle, filtersOpen })
+      }, [active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle, filtersOpen])
       const cats = (catalogCache && catalogCache.categories && catalogCache.categories.length)
         ? catalogCache.categories : CATEGORIES
       const groups = GROUPS.length ? GROUPS : (CATEGORY_RULES.groups || [])
@@ -1983,6 +2017,11 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const subFiltered = sub ? items.filter(p => subcategoryOf(p) === sub) : items
       const filtered = filterDiscover(subFiltered, { purposes: selectedPurposes, verifiedOnly, lifecycle, terms })
       const sorted = sortItems(filtered, sort)
+      const activeFilterCount = selectedPurposes.length + (verifiedOnly ? 1 : 0)
+        + (lifecycle !== 'all' ? 1 : 0) + terms.length
+      function clearFilters() {
+        setPage(0); setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all'); setQ(''); setSub('')
+      }
       return h('div', null,
         h('div', { className: 'dsmm-result-bar dsmm-sticky-bar' },
           h('button', { className: 'dsmm-btn secondary', onClick: back }, '← ' + t.back),
@@ -2019,13 +2058,23 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           }
           run(`${DSH_SEARCH} ${term}`, active, term)
         } },
-          h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh,
-            onChange: e => { setQ(e.target.value); setPage(0) } }),
-          h('button', { className: 'dsmm-btn', type: 'submit' }, t.search)),
+          h('div', { style: { display: 'flex', flex: '1 1 160px', minWidth: 0, alignItems: 'center' } },
+            h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh,
+              onChange: e => { setQ(e.target.value); setPage(0) } }),
+            h(SearchClear, { value: q, label: t.clearSearch, onClear: () => { setQ(''); setPage(0) } })),
+          h('button', { className: 'dsmm-btn', type: 'submit' }, t.search),
+          // #7 purpose/verified/lifecycle filters hidden behind one toggle by default
+          h('button', { type: 'button', className: 'dsmm-btn secondary',
+            'aria-expanded': filtersOpen ? 'true' : 'false',
+            onClick: () => setFiltersOpen(v => !v) },
+            t.filterToggle,
+            activeFilterCount > 0 && h('span', { className: 'dsmm-pill', style: { marginLeft: 8, padding: '0 8px' } }, activeFilterCount))),
         h(SortBar, { sort, setSort, t, items: filtered }),
-        status !== 'loading' && items.length > 0 && (() => {
-          const hasFilters = selectedPurposes.length > 0 || verifiedOnly || lifecycle !== 'all' || terms.length > 0
+        status !== 'loading' && items.length > 0 && filtersOpen && (() => {
+          const hasFilters = activeFilterCount > 0 || !!sub
           return h('div', null,
+            h('div', { className: 'dsmm-filter-row' },
+              h('span', { className: 'dsmm-filter-label' }, t.filterPanel)),
             h('div', { className: 'dsmm-filter-row' },
               h('span', { className: 'dsmm-filter-label' }, t.purposeFilter + ':'),
               PURPOSES.map(pk => h('button', { key: pk.key, type: 'button',
@@ -2048,15 +2097,17 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
                 'aria-pressed': verifiedOnly ? 'true' : 'false',
                 onClick: () => { setPage(0); setVerifiedOnly(v => !v) } }, t.filterVerified),
               hasFilters && h('button', { type: 'button', className: 'dsmm-pill',
-                onClick: () => { setPage(0); setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all'); setQ('') } }, t.purposeClear)))
+                onClick: clearFilters }, t.purposeClear)))
         })(),
         (() => {
           return status === 'loading' ? h(StageProgress, { t })
             : status === 'error' ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
             : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
-                sub: isEn() ? 'No DSH plugins matched. Try a broader keyword.' : '没有匹配的 DSH 插件，换个更宽泛的关键词试试。' })
+                sub: isEn() ? 'No DSH plugins matched. Try a broader keyword.' : '没有匹配的 DSH 插件，换个更宽泛的关键词试试。',
+                t, onClearFilters: activeFilterCount || sub ? clearFilters : undefined, onShowAll: back })
             : filtered.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
-                sub: isEn() ? 'No plugin matches the current filters.' : '当前筛选条件下没有插件，试试清空筛选。' })
+                sub: isEn() ? 'No plugin matches the current filters.' : '当前筛选条件下没有插件，试试清空筛选。',
+                t, onClearFilters: clearFilters, onShowAll: back })
             : h('p', { className: 'dsmm-hint' }, `${filtered.length} / ${items.length} ${t.catCount}` +
                 (useCat ? ' · ' + t.sourceServer : ' · ' + t.sourcePublic) +
                 (useCat && catalogCache && catalogCache.stale ? (t.staleCached || '') : ''))
@@ -2225,10 +2276,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
               h('button', { key: k, role: 'tab', 'aria-selected': instFilter === k ? 'true' : 'false', tabIndex: instFilter === k ? 0 : -1,
                 className: 'dsmm-tab' + (instFilter === k ? ' active' : ''), onClick: () => setInstFilter(k) }, label))),
           h('div', { className: 'dsmm-filter-actions' },
-            h('input', { className: 'dsmm-input', type: 'search', value: instQ, placeholder: isEn() ? 'Search installed…' : '搜索已安装插件…', onChange: e => setInstQ(e.target.value) }),
+            h('div', { style: { display: 'flex', flex: '1 1 160px', minWidth: 0, alignItems: 'center' } },
+              h('input', { className: 'dsmm-input', type: 'search', value: instQ, placeholder: isEn() ? 'Search installed…' : '搜索已安装插件…', onChange: e => setInstQ(e.target.value) }),
+              h(SearchClear, { value: instQ, label: t.clearSearch, onClear: () => setInstQ('') })),
             h('button', { className: 'dsmm-btn secondary', onClick: () => setRemoveConfirm(true),
               disabled: !!removeBusy || status === 'loading' }, t.batchRemove),
-            h('button', { className: 'dsmm-btn', onClick: onUpdateAll, disabled: updateBusy || status === 'loading' },
+            h('button', { className: 'dsmm-btn' + (removeConfirm ? ' secondary' : ''), onClick: onUpdateAll, disabled: updateBusy || status === 'loading' },
               updateBusy ? t.updating : '↻ ' + t.updateAll))),
         inlineErr && h('div', { className: 'dsmm-toast bad', role: 'alert' }, inlineErr),
         status === 'loading' ? h(StageProgress, { t })
@@ -2237,7 +2290,8 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
               title: instFilter === 'updatable' && realUpdatable === null ? (isEn() ? 'Checking for updates…' : '正在对账更新…')
                 : instFilter === 'updatable' ? (isEn() ? 'All up to date' : '都是最新版') : (isEn() ? 'Nothing here.' : '没有匹配的插件。'),
               sub: instFilter === 'updatable' && realUpdatable === null ? (isEn() ? 'Comparing installed versions with the registry.' : '正在比对已安装版本与线上版本，请稍候。')
-                : instFilter === 'updatable' ? (isEn() ? 'No compatible updates available right now.' : '当前没有可更新的插件。') : (isEn() ? 'Try a different filter or search.' : '换个筛选条件或搜索词试试。') })
+                : instFilter === 'updatable' ? (isEn() ? 'No compatible updates available right now.' : '当前没有可更新的插件。') : (isEn() ? 'Try a different filter or search.' : '换个筛选条件或搜索词试试。'),
+              t, onClearFilters: instQ || instFilter !== 'all' ? () => { setInstQ(''); setInstFilter('all') } : undefined })
           : h('div', { className: 'dsmm-grid' }, shown.map(b => {
               const title = textOf(b.meta?.title) || b.name
               const desc = textOf(b.meta?.description) || b.description || ''
@@ -2252,7 +2306,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
                     h('span', { className: 'dsmm-feat-name', title: title }, h(AutoText, { text: title })),
                     h('div', { className: 'dsmm-pkgname', title: b.name, style: { fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, b.name)),
                   h('span', { className: 'dsmm-inststate', 'data-state': st }, installStateLabel(st, t))),
-                h('div', { className: 'dsmm-meta', style: { marginTop: 2 } },
+                h('div', { className: 'dsmm-meta' },
                   b.official && h('span', { className: 'dsmm-tag' }, t.official),
                   b.version && h('span', { className: 'dsmm-tag' }, 'v' + b.version),
                   realUpdatable && realUpdatable.has(b.name) && h('span', { className: 'dsmm-tag biz' }, '↻ ' + (isEn() ? 'Updatable' : '可更新'))),
@@ -2265,7 +2319,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             })),
         removeBusy && h('div', { className: 'dsmm-progress', role: 'status' },
           h('span', { className: 'dsmm-spinner' }), removeBusy,
-          h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 10, padding: '3px 10px', fontSize: 12 },
+          h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 8, padding: '4px 8px', fontSize: 12 },
             onClick: () => { removeStopRef.current = true; setRemoveStopLabel(true) } }, removeStopLabel ? t.stopping : t.stopAfterCurrent)),
         removeConfirm && h('div', { className: 'dsmm-confirm', role: 'dialog' },
           h('div', { className: 'dsmm-confirm-title' }, t.batchRemoveTitle),
@@ -2679,13 +2733,15 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           !detail && !detailLoading && (searchStatus === 'error'
             ? h('div', { className: 'dsmm-empty dsmm-err' }, t.error + errorText(err))
             : items.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
-                sub: isEn() ? `Try turning off "${t.dshOnly}" or use a different term.` : `试试关掉「${t.dshOnly}」开关，或换个关键词。` })
+                sub: isEn() ? `Try turning off "${t.dshOnly}" or use a different term.` : `试试关掉「${t.dshOnly}」开关，或换个关键词。`,
+                t, onClearFilters: () => { setQ(''); setSearchDshOnly(false) },
+                onShowAll: () => { clearPendingLoads(); setSearchStatus('idle'); setItems([]); setErr('') } })
             : h('div', null,
                 h('div', { className: 'dsmm-grid' }, items.slice(0, searchVisible).map(p => h(PluginCard, {
                   key: p.name, p, t, onDetail, onInstall: installPlugin, installed: isInstalled(p.name),
                   highlight: q.trim().split(/\s+/).filter(Boolean),
                 }))),
-                items.length > searchVisible && h('div', { className: 'dsmm-result-bar', style: { justifyContent: 'center', marginTop: 14 } },
+                items.length > searchVisible && h('div', { className: 'dsmm-result-bar', style: { justifyContent: 'center', marginTop: 16 } },
                   h('button', { className: 'dsmm-btn secondary', onClick: () => setSearchVisible(v => v + 60) },
                     (isEn() ? 'Show more' : '显示更多') + ` (${items.length - searchVisible})`))))
         )
@@ -2705,24 +2761,30 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
               className: 'dsmm-tab' + (tab === k ? ' active' : ''),
               onClick: () => { clearPendingLoads(); restoreViewRef.current = null; setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) } }, t[k])),
           h('div', { className: 'dsmm-spacer' }),
-          h('button', { className: 'dsmm-btn secondary', style: { padding: '5px 9px', fontSize: 13 },
+          h('button', { className: 'dsmm-btn secondary', style: { padding: '4px 8px', fontSize: 13 },
             title: t.serverSetup, 'aria-label': t.serverSetup, onClick: () => setServerOpen(true) }, '⚙'),
-          h('button', { className: 'dsmm-btn secondary', style: { padding: '5px 10px', fontSize: 12 },
+          h('button', { className: 'dsmm-btn secondary', style: { padding: '4px 8px', fontSize: 12 },
             onClick: beginUpdate, disabled: !!updateBusy },
             updateBusy ? t.updating : '↻ ' + t.updateAll)),
         tab !== 'installed' && h('form', { className: 'dsmm-bar', onSubmit: doSearch },
-          h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh, onChange: e => setQ(e.target.value) }),
+          h('div', { style: { display: 'flex', flex: '1 1 160px', minWidth: 0, alignItems: 'center' } },
+            h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh, onChange: e => setQ(e.target.value) }),
+            h(SearchClear, { value: q, label: t.clearSearch, onClear: () => setQ('') })),
           h('button', { className: 'dsmm-sort-btn' + (searchDshOnly ? ' on' : ''), type: 'button',
             'aria-pressed': searchDshOnly ? 'true' : 'false',
             onClick: () => setSearchDshOnly(v => !v) }, t.dshOnly),
+          // #6: the data-source explanation stays reachable via ⓘ, not a permanent banner.
+          h('button', { type: 'button', className: 'dsmm-link', title: t.hint, 'aria-label': t.hint,
+            style: { border: 0, background: 'transparent', padding: '0 8px', font: 'inherit', fontSize: 13,
+              color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', flex: '0 0 auto' } }, 'ⓘ'),
           h('button', { className: 'dsmm-btn', type: 'submit', disabled: searching }, searching ? t.searching : t.search)),
-        tab !== 'installed' && h('p', { className: 'dsmm-hint' }, t.hint),
+        catalogCache && catalogCache.stale && h('p', { className: 'dsmm-hint', role: 'status' }, t.staleTip),
         toast && h('div', { className: 'dsmm-toast ' + (toast.ok ? 'ok' : 'bad') }, toast.msg),
         serverOpen && h(ServerDialog, { t, onClose: () => setServerOpen(false),
           onSaved: (v, err) => { setToast(err ? { ok: false, msg: err } : { ok: true, msg: t.serverSaved + ' — ' + t.serverNeedReload }) } }),
         updateBusy && h('div', { className: 'dsmm-progress', role: 'status' },
           h('span', { className: 'dsmm-spinner' }), updateBusy,
-          h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 10, padding: '3px 10px', fontSize: 12 },
+          h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 8, padding: '4px 8px', fontSize: 12 },
             onClick: () => { updateStopRef.current = true; setUpdateStopLabel(true) } }, updateStopLabel ? t.updateStopping : t.updateStop)),
         updatePlan !== null && h('div', { className: 'dsmm-confirm', role: 'dialog' },
           h('div', { className: 'dsmm-confirm-title' }, t.updatePlanTitle),
@@ -2736,7 +2798,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
                     : h('li', { key: p.name },
                       h('b', null, p.name), ' ',
                       h('span', { className: 'dsmm-plan-ver' }, `${t.fromTo} ${p.from} ${t.toVersion} ${p.to}`),
-                      p.blocked ? h('div', { className: 'dsmm-hint', style: { margin: '3px 0 0' } },
+                      p.blocked ? h('div', { className: 'dsmm-hint', style: { margin: '4px 0 0' } },
                         t.compatNote.replace('{count}', p.blocked)) : null))),
           h('div', { className: 'dsmm-actions' },
             updatePlan.filter(p => p.name !== '__error__' && p.name !== '__info__').length > 0 &&
@@ -2755,12 +2817,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
                   (r.actuallyAt && r.actuallyAt !== r.to ? ` — ${isEn() ? 'BUT still at' : '但实际仍是'} ${r.actuallyAt}` : '') +
                   (r.restart ? ' (' + t.restartTip + ')' : '')
                 : `${t.failed}: ${r.reason || ''}`))),
-          updateRetry.length > 0 && h('button', { className: 'dsmm-btn secondary', style: { marginTop: 10 },
+          updateRetry.length > 0 && h('button', { className: 'dsmm-btn secondary', style: { marginTop: 12 },
             onClick: () => applyUpdatePlan(updateRetry.map(r => ({ name: r.name, from: r.from, to: r.to, registry: r.registry }))) },
             t.retryFailed.replace('{count}', updateRetry.length))),
         installStage && h('div', { className: 'dsmm-progress', role: 'status' },
           h('span', { className: 'dsmm-spinner' }), installStage,
-          installReq && h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 10, padding: '3px 10px', fontSize: 12 },
+          installReq && h('button', { className: 'dsmm-btn secondary', style: { marginLeft: 8, padding: '4px 8px', fontSize: 12 },
             onClick: cancelInstall }, t.installCancel)),
         installTarget && h('div', { className: 'dsmm-confirm', role: 'dialog' },
           h('div', { className: 'dsmm-confirm-title' }, t.installTitle),
@@ -2768,7 +2830,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           h('div', { className: 'dsmm-kv' }, h('b', null, t.installFrom + ':'), t.installProfile),
           h('div', { className: 'dsmm-kv', style: { alignItems: 'center', marginTop: 8 } },
             h('b', null, t.installVersion + ':'),
-            h('input', { className: 'dsmm-input', style: { flex: '1 1 140px', padding: '5px 10px' },
+            h('input', { className: 'dsmm-input', style: { flex: '1 1 140px', padding: '4px 8px' },
               value: installVersion, placeholder: t.installVersionHint,
               onChange: e => setInstallVersion(e.target.value) })),
           h('p', { className: 'dsmm-hint' }, t.installWarn),
@@ -2803,7 +2865,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       return h('div', { className: 'dsmm-confirm', role: 'dialog' },
         h('div', { className: 'dsmm-confirm-title' }, '⚙ ' + t.serverSetup),
         h('p', { className: 'dsmm-hint' }, t.serverHint),
-        h('div', { className: 'dsmm-bar', style: { marginBottom: 10 } },
+        h('div', { className: 'dsmm-bar', style: { marginBottom: 12 } },
           h('input', { className: 'dsmm-input', value: val, placeholder: t.serverPlaceholder,
             onChange: e => setVal(e.target.value) }),
           h('button', { className: 'dsmm-btn', onClick: save }, t.serverSave)),
@@ -2812,8 +2874,8 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         h('textarea', { value: sources, placeholder: t.sourcePlaceholder, rows: 3,
           onChange: e => setSources(e.target.value),
           style: { width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 12, resize: 'vertical' } }),
-        h('p', { className: 'dsmm-hint', style: { marginTop: 6, marginBottom: 0 } }, t.sourcesTip),
-        h('div', { className: 'dsmm-actions', style: { marginTop: 10, marginBottom: 0 } },
+        h('p', { className: 'dsmm-hint', style: { marginTop: 8, marginBottom: 0 } }, t.sourcesTip),
+        h('div', { className: 'dsmm-actions', style: { marginTop: 12, marginBottom: 0 } },
           h('button', { className: 'dsmm-btn secondary', onClick: () => { try { localStorage.removeItem(SERVER_KEY); localStorage.removeItem(SOURCES_KEY) } catch {} resetCatalog(); resetIndexes(); setVal(''); setSources(''); onSaved && onSaved(''); onClose() } }, t.serverClear),
           h('button', { className: 'dsmm-btn secondary', onClick: onClose }, t.cancel)))
     }
@@ -2837,7 +2899,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           h('p', null, t.crashHint),
           h('p', null, redactSensitive(err?.message || err || '')),
           h('div', { className: 'dsmm-actions', style: { marginTop: 8 } },
-            h('button', { className: 'dsmm-btn', onClick: onRetry }, t.crashRetry),
+            h('button', { className: 'dsmm-btn secondary', onClick: onRetry }, t.crashRetry),
             h('button', { className: 'dsmm-btn secondary', onClick: copy }, t.crashCopy),
             copied && h('span', { role: 'status', className: 'dsmm-hint', style: { margin: 0 } },
               copied === 'ok' ? t.crashCopied : t.crashCopyFailed))),
