@@ -1557,10 +1557,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
     function DetailView({ detail, detailLoading, t, onBack, onInstall, installed }) {
       useRatings()  // subscribe to local rating changes
       const [copied, setCopied] = useState('')
-      if (detailLoading) return h('div', { className: 'dsmm-empty' }, t.searching + '…')
+      if (detailLoading) return h('div', { className: 'dsmm-detail-page' },
+        h('div', { className: 'dsmm-actions dsmm-sticky-bar' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
+        h('div', { className: 'dsmm-empty' }, t.searching + '…'))
       if (!detail) return null
       if (detail.error) return h('div', { className: 'dsmm-detail' },
-        h('div', { className: 'dsmm-actions' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
+        h('div', { className: 'dsmm-actions dsmm-sticky-bar' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
         h('div', { className: 'dsmm-err' }, detail.error))
       const coverSrc = detail.cover || ''
       const vi = verifiedInfoOf(detail)
@@ -1571,7 +1573,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       // npm repository.url (git+https://...) is metadata, not an install spec.
       const isGit = detail.update === 'git'
       return h('div', { className: 'dsmm-detail-page' },
-        h('div', { className: 'dsmm-actions' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
+        h('div', { className: 'dsmm-actions dsmm-sticky-bar' }, h('button', { className: 'dsmm-btn secondary', onClick: onBack }, '← ' + t.back)),
         // Cover banner — gradient derived from the package name so each plugin feels distinct
         (() => { const [ca, cb] = LOGO_COLORS[hashOf(detail.name) % LOGO_COLORS.length]; return
         h('div', { className: 'dsmm-cover', style: { background: `linear-gradient(135deg,${ca},${cb})` } },
@@ -1653,16 +1655,20 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
     }
 
     // ---- Home: top 100 DSH plugins by weekly downloads ----
-    function HomeView({ onDetail, onInstall, isInstalled }) {
+    function HomeView({ onDetail, onInstall, isInstalled, restoreState, onState }) {
       const t = STR[isEn() ? 'en' : 'zh']
       useFavorites()
-      const [items, setItems] = useState([])
-      const [status, setStatus] = useState('loading')
-      const [err, setErr] = useState('')
-      const [sort, setSort] = useState('hot')
-      const [favOnly, setFavOnly] = useState(false)
-      const [fromServer, setFromServer] = useState(false)
+      const init = restoreState && restoreState.view === 'home' ? restoreState : null
+      const [items, setItems] = useState(init ? init.items : [])
+      const [status, setStatus] = useState(init ? init.status : 'loading')
+      const [err, setErr] = useState(init ? init.err : '')
+      const [sort, setSort] = useState(init ? init.sort : 'hot')
+      const [favOnly, setFavOnly] = useState(init ? init.favOnly : false)
+      const [fromServer, setFromServer] = useState(init ? init.fromServer : false)
       const [reloadKey, setReloadKey] = useState(0)
+      useEffect(() => {
+        if (onState) onState({ view: 'home', items, status, err, sort, favOnly, fromServer })
+      }, [items, status, err, sort, favOnly, fromServer])
       useEffect(() => {
         let alive = true
         const LS = typeof localStorage !== 'undefined' ? localStorage : null
@@ -1723,21 +1729,27 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
     }
 
     // ---- Discover: category grid -> category results ----
-    function DiscoverView({ onDetail, onInstall, isInstalled }) {
+    function DiscoverView({ onDetail, onInstall, isInstalled, restoreState, onState }) {
       const t = STR[isEn() ? 'en' : 'zh']
-      const [active, setActive] = useState(null)
-      const [items, setItems] = useState([])
-      const [status, setStatus] = useState('idle')
-      const [err, setErr] = useState('')
-      const [q, setQ] = useState('')
-      const [useCat, setUseCat] = useState(false)
-      const [sort, setSort] = useState('hot')
-      const [page, setPage] = useState(0)
-      const [selectedPurposes, setSelectedPurposes] = useState([])
-      const [verifiedOnly, setVerifiedOnly] = useState(false)
-      const [lifecycle, setLifecycle] = useState('all')
+      const init = restoreState && restoreState.view === 'discover' ? restoreState : null
+      const [active, setActive] = useState(init ? init.active : null)
+      const [items, setItems] = useState(init ? init.items : [])
+      const [status, setStatus] = useState(init ? init.status : 'idle')
+      const [err, setErr] = useState(init ? init.err : '')
+      const [q, setQ] = useState(init ? init.q : '')
+      const [useCat, setUseCat] = useState(init ? init.useCat : false)
+      const [sort, setSort] = useState(init ? init.sort : 'hot')
+      const [page, setPage] = useState(init ? init.page : 0)
+      const [selectedPurposes, setSelectedPurposes] = useState(init ? init.selectedPurposes : [])
+      const [verifiedOnly, setVerifiedOnly] = useState(init ? init.verifiedOnly : false)
+      const [lifecycle, setLifecycle] = useState(init ? init.lifecycle : 'all')
       const [, force] = useState(0)
       const reqRef = useRef(0)
+      // Report current view state so entering detail can snapshot it and restore
+      // the exact category/keyword/page/filters on back (not just the first page).
+      useEffect(() => {
+        if (onState) onState({ view: 'discover', active, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
+      }, [active, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
       const cats = (catalogCache && catalogCache.categories && catalogCache.categories.length)
         ? catalogCache.categories : CATEGORIES
 
@@ -2102,6 +2114,8 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const [err, setErr] = useState('')
       const [detail, setDetail] = useState(null)
       const [detailOrigin, setDetailOrigin] = useState(null)  // snapshot to restore when leaving detail
+      const viewStateRef = useRef(null)  // live internal state of HomeView / DiscoverView
+      const restoreViewRef = useRef(null)  // one-shot snapshot consumed on detail-back remount
       const scrollRef = useRef(0)  // .dsmm-page-scroll scrollTop before entering detail
       const [detailLoading, setDetailLoading] = useState(false)
       const [searching, setSearching] = useState(false)
@@ -2261,6 +2275,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         const top = scrollRef.current
         clearPendingLoads()
         setDetail(null); setDetailOrigin(null)
+        restoreViewRef.current = o && o.viewState ? o.viewState : null
         if (o) {
           // clearPendingLoads invalidates any in-flight search, so never restore
           // 'loading' without an active request — that would freeze the old list.
@@ -2278,7 +2293,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         // Remember exactly where we came from so "back" restores it (not the home tab).
         // Include the scroll position: data restore alone puts the list back at row 1.
         try { scrollRef.current = document.querySelector('.dsmm-page-scroll')?.scrollTop || 0 } catch { scrollRef.current = 0 }
-        setDetailOrigin({ tab, searchStatus, items, q, searchVisible })
+        setDetailOrigin({ tab, searchStatus, items, q, searchVisible, viewState: viewStateRef.current })
         setDetailLoading(true); setDetail(null)
         try { document.querySelector('.dsmm-page-scroll')?.scrollTo({ top: 0 }) } catch {}
         try {
@@ -2460,19 +2475,21 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
                   h('button', { className: 'dsmm-btn secondary', onClick: () => setSearchVisible(v => v + 60) },
                     (isEn() ? 'Show more' : '显示更多') + ` (${items.length - searchVisible})`))))
         )
-      } else if (tab === 'home') body = h(HomeView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled })
-      else if (tab === 'discover') body = h(DiscoverView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled })
+      } else if (tab === 'home') body = h(HomeView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled,
+        restoreState: restoreViewRef.current, onState: s => { viewStateRef.current = s; restoreViewRef.current = null } })
+      else if (tab === 'discover') body = h(DiscoverView, { key: catalogEpoch, onDetail, onInstall: installPlugin, isInstalled,
+        restoreState: restoreViewRef.current, onState: s => { viewStateRef.current = s; restoreViewRef.current = null } })
       else body = h(InstalledView, { onUpdateAll: beginUpdate, updateBusy: !!updateBusy, reloadKey: installedReloadKey, onChanged: refreshInstalledNames })
 
       return h('div', { className: 'dsmm-root' },
         h('style', null, CSS),
         h('div', { className: 'dsmm-tabs', role: 'tablist', 'aria-label': t.home,
-          onKeyDown: tabKeyHandler(['home', 'discover', 'installed'], ['home', 'discover', 'installed'].indexOf(tab), k => { clearPendingLoads(); setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) }) },
+          onKeyDown: tabKeyHandler(['home', 'discover', 'installed'], ['home', 'discover', 'installed'].indexOf(tab), k => { clearPendingLoads(); restoreViewRef.current = null; setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) }) },
           ['home', 'discover', 'installed'].map((k, idx) =>
             h('button', { key: k, role: 'tab', 'aria-selected': tab === k ? 'true' : 'false',
               'data-active': tab === k ? 'true' : void 0, tabIndex: tab === k ? 0 : -1,
               className: 'dsmm-tab' + (tab === k ? ' active' : ''),
-              onClick: () => { clearPendingLoads(); setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) } }, t[k])),
+              onClick: () => { clearPendingLoads(); restoreViewRef.current = null; setTab(k); setDetail(null); setSearchStatus('idle'); setItems([]) } }, t[k])),
           h('div', { className: 'dsmm-spacer' }),
           h('button', { className: 'dsmm-btn secondary', style: { padding: '5px 9px', fontSize: 13 },
             title: t.serverSetup, 'aria-label': t.serverSetup, onClick: () => setServerOpen(true) }, '⚙'),
