@@ -47,7 +47,7 @@ TRANSLATE_RATE_WINDOW = 60.0
 TRANSLATE_TOKEN = os.environ.get("MARKET_TRANSLATE_TOKEN", "").strip()
 _TRANSLATE_SLOTS = threading.BoundedSemaphore(MAX_TRANSLATE_INFLIGHT)
 _REQUEST_SLOTS = threading.BoundedSemaphore(MAX_REQUEST_SLOTS)
-_REDACT_TRANSLATE = re.compile(r'(/translate\?)[^\s"\']*', re.I)
+_REDACT_TRANSLATE = re.compile(r'(/translate\?)\S*', re.I)
 
 
 def _env_translate_rate():
@@ -156,7 +156,8 @@ MCP_TOOLS = [
                 "query": {"type": "string", "description": "Search terms; all terms must match"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20,
                           "description": "Maximum number of results"},
-                "category": {"type": "string", "description": "Category key or label"},
+                "category": {"type": "string",
+                             "description": "Small category key/label or big group key/label (e.g. mcp, ai, workspace)"},
                 "verified_only": {"type": "boolean", "default": False,
                                   "description": "Only return verified plugins"},
             },
@@ -173,7 +174,7 @@ MCP_TOOLS = [
     },
     {
         "name": "get_stats",
-        "description": "Get catalog stats: featured count, category count, updatedAt, verified and stale counts.",
+        "description": "Get catalog stats: featured count, category count, group count and per-group item counts, updatedAt, verified and stale counts.",
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
@@ -233,9 +234,34 @@ def _empty_value(v):
     return False
 
 
+def _group_label_map(catalog):
+    """Map small-category keys to their big-group labels (key / zh / en)."""
+    mapping = {}
+    groups = catalog.get("groups") if isinstance(catalog.get("groups"), list) else []
+    for g in groups:
+        if not isinstance(g, dict) or not g.get("key"):
+            continue
+        labels = [str(g.get(k) or "").strip().lower() for k in ("key", "zh", "en")]
+        labels = [lbl for lbl in labels if lbl]
+        for sk in (g.get("subcategories") or []):
+            if not isinstance(sk, str) or not sk.strip():
+                continue
+            bucket = mapping.setdefault(sk.strip().lower(), [])
+            for lbl in labels:
+                if lbl not in bucket:
+                    bucket.append(lbl)
+    return mapping
+
+
 def _catalog_index(catalog):
-    """Deduplicate catalog entries by name, merging category labels and verified."""
+    """Deduplicate catalog entries by name, merging category labels and verified.
+
+    `_labels` carries small-category key/zh/en plus big-group key/zh/en through
+    the groups[].subcategories -> group mapping, so MCP search_plugins accepts
+    both small categories (e.g. "mcp") and big groups (e.g. "ai").
+    """
     index = {}
+    group_by_sub = _group_label_map(catalog)
     for item, cat in _catalog_items(catalog):
         key = str(item["name"]).strip().lower()
         if not key:
@@ -258,14 +284,41 @@ def _catalog_index(catalog):
             ck = cat.get("key")
             if ck and ck not in entry["categories"]:
                 entry["categories"].append(ck)
+            for lbl in list(labels):
+                for gl in group_by_sub.get(lbl, ()):
+                    labels.append(gl)
         display = (cat.get("zh") or cat.get("en") or cat.get("key")) if cat else (item.get("category") or "")
         if display:
-            labels.append(str(display).strip().lower())
-            if not entry.get("category"):
-                entry["category"] = display
+            dl = str(display).strip().lower()
+            if dl:
+                labels.append(dl)
+                if not entry.get("category"):
+                    entry["category"] = display
+                if cat is None and dl not in entry["categories"]:
+                    # Featured items carry their category in `category`; mirror
+                    # it into `categories` for consistency with category items.
+                    entry["categories"].append(dl)
+                for gl in group_by_sub.get(dl, ()):
+                    labels.append(gl)
         for lbl in labels:
             if lbl and lbl not in entry["_labels"]:
                 entry["_labels"].append(lbl)
+    # Attach group labels to items listed directly in groups[].items as well,
+    # covering catalogs where a small category is missing or renamed.
+    groups = catalog.get("groups") if isinstance(catalog.get("groups"), list) else []
+    for g in groups:
+        if not isinstance(g, dict) or not g.get("key"):
+            continue
+        glabels = [str(g.get(k) or "").strip().lower() for k in ("key", "zh", "en")]
+        for x in (g.get("items") or []):
+            if not isinstance(x, dict) or not x.get("name"):
+                continue
+            entry = index.get(str(x["name"]).strip().lower())
+            if entry is None:
+                continue
+            for lbl in glabels:
+                if lbl and lbl not in entry["_labels"]:
+                    entry["_labels"].append(lbl)
     return index
 
 
@@ -338,6 +391,7 @@ def _tool_get_plugin(catalog, args):
 def _tool_get_stats(catalog):
     idx = _catalog_index(catalog)
     cats = catalog.get("categories") if isinstance(catalog.get("categories"), list) else []
+    groups = catalog.get("groups") if isinstance(catalog.get("groups"), list) else []
     stale_sections = sum(1 for c in cats if isinstance(c, dict) and c.get("stale"))
     if catalog.get("stale") and not stale_sections:
         stale_sections = 1
@@ -345,6 +399,9 @@ def _tool_get_stats(catalog):
     return {
         "featured": len(featured),
         "categories": len(cats),
+        "groups": len(groups),
+        "groupItems": {str(g.get("key")): len(g.get("items") or [])
+                       for g in groups if isinstance(g, dict) and g.get("key")},
         "updatedAt": catalog.get("updatedAt", ""),
         "pushed_at": catalog.get("pushed_at", ""),
         "verified": sum(1 for e in idx.values() if e["verified"]),
@@ -473,15 +530,23 @@ def _chunk_lines(lines, max_chars, max_items):
 def _llms_short(catalog):
     idx = _catalog_index(catalog)
     cats = [c for c in (catalog.get("categories") or []) if isinstance(c, dict)]
+    groups = [g for g in (catalog.get("groups") or []) if isinstance(g, dict)]
     lines = [
         "# dsh-my-market catalog",
         "",
-        "> Updated: %s | %d plugins | %d categories" % (catalog.get("updatedAt") or "unknown", len(idx), len(cats)),
+        "> Updated: %s | %d plugins | %d categories | %d groups" % (
+            catalog.get("updatedAt") or "unknown", len(idx), len(cats), len(groups)),
         "> JSON: /catalog.json | Full: /llms-full.txt | MCP: POST /mcp | OpenAPI: /openapi.json",
         "",
-        "## Plugins",
-        "",
     ]
+    if groups:
+        lines.extend(["## Groups", ""])
+        for g in groups:
+            label = g.get("zh") or g.get("en") or g.get("key") or "Group"
+            lines.append("- `%s` (%s): %d plugins" %
+                         (g.get("key") or "", label, len(g.get("items") or [])))
+        lines.append("")
+    lines.extend(["## Plugins", ""])
     for e in sorted(idx.values(), key=lambda x: (-_safe_weekly(x), str(x.get("name") or "").lower())):
         desc = _one_line(e.get("description")) or "(no description)"
         cat = e.get("category") or ""
@@ -491,15 +556,25 @@ def _llms_short(catalog):
 
 def _llms_full(catalog):
     stats = _tool_get_stats(catalog)
+    groups = [g for g in (catalog.get("groups") or []) if isinstance(g, dict) and g.get("key")]
     lines = [
         "# dsh-my-market full catalog",
         "",
-        "> Updated: %s | Featured: %d | Categories: %d | Verified: %d | Stale: %d" % (
+        "> Updated: %s | Featured: %d | Categories: %d | Groups: %d | Verified: %d | Stale: %d" % (
             stats["updatedAt"] or "unknown", stats["featured"], stats["categories"],
-            stats["verified"], stats["stale"]),
+            stats["groups"], stats["verified"], stats["stale"]),
         "> JSON: /catalog.json | Short: /llms.txt | MCP: POST /mcp | OpenAPI: /openapi.json",
         "",
     ]
+    if groups:
+        lines.append("## Groups")
+        lines.append("")
+        for g in groups:
+            label = g.get("zh") or g.get("en") or "-"
+            subs = ", ".join(str(s) for s in (g.get("subcategories") or []) if isinstance(s, str))
+            lines.append("- `%s` | %s | subcategories=%s | items=%d" %
+                         (g.get("key"), label, subs or "-", len(g.get("items") or [])))
+        lines.append("")
     sections = []
     featured = [x for x in (catalog.get("featured") or []) if isinstance(x, dict) and x.get("name")]
     if featured:
@@ -631,12 +706,18 @@ def _openapi_doc(catalog=None):
                 "key": {"type": "string"}, "zh": {"type": "string"}, "en": {"type": "string"},
                 "q": {"type": "string"}, "stale": {"type": "boolean"},
                 "items": {"type": "array", "items": {"$ref": "#/components/schemas/Plugin"}}}},
+            "Group": {"type": "object", "properties": {
+                "key": {"type": "string"}, "zh": {"type": "string"}, "en": {"type": "string"},
+                "q": {"type": "string"},
+                "subcategories": {"type": "array", "items": {"type": "string"}},
+                "items": {"type": "array", "items": {"$ref": "#/components/schemas/Plugin"}}}},
             "Catalog": {"type": "object", "properties": {
                 "v": {"type": "integer"}, "updatedAt": {"type": "string"},
                 "pushed_at": {"type": "string"}, "stale": {"type": "boolean"},
                 "sources": {"type": "object"},
                 "featured": {"type": "array", "items": {"$ref": "#/components/schemas/Plugin"}},
-                "categories": {"type": "array", "items": {"$ref": "#/components/schemas/Category"}}}},
+                "categories": {"type": "array", "items": {"$ref": "#/components/schemas/Category"}},
+                "groups": {"type": "array", "items": {"$ref": "#/components/schemas/Group"}}}},
             "JsonRpcRequest": {"type": "object", "properties": {
                 "jsonrpc": {"type": "string", "enum": ["2.0"]},
                 "id": {"description": "Omit for notifications; otherwise string, finite number or null"},

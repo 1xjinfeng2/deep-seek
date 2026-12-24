@@ -36,6 +36,12 @@ window.__ModuleLoader__.load({
     const DETAIL = 'https://registry.npmjs.org'
     const DOWNLOADS = 'https://api.npmjs.org/downloads/point/last-week'
     const DSH_SEARCH = 'keywords:dsh-plugin'
+    const NPM_TIMEOUT_MS = 10000       // never let a hung npm request block Discover forever
+    const NPM_PAGE_GAP_MS = 650        // >= 0.6s between pages, aligned with deploy-server
+    const DISCOVER_CACHE_TTL = 30 * 60 * 1000
+    // Dedup key shared with deploy-server/refresh.py: case/space-insensitive name.
+    function keyOf(name) { return String(name || '').trim().toLowerCase() }
+    function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 
     // Optional catalog server (enhancement only, never a hard dependency).
     // Default empty = pure public-API mode so anyone can install this plugin.
@@ -105,7 +111,10 @@ window.__ModuleLoader__.load({
       catalogVerifiedNames = names
       rebuildVerifiedIndex()
       // Backfill critical category fields from the built-in taxonomy by key.
-      const byKey = Object.fromEntries(CATEGORIES.map(c => [c.key, c]))
+      const byKey = Object.create(null)
+      for (const c of CATEGORIES) if (c && c.key) byKey[c.key] = c
+      const cleanItems = arr => decorateVerified(Array.isArray(arr) ? arr.filter(
+        p => p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()) : [])
       const categories = v.categories.map(c => {
         const local = byKey[c.key] || {}
         return {
@@ -113,19 +122,25 @@ window.__ModuleLoader__.load({
           zh: typeof c.zh === 'string' && c.zh ? c.zh : (local.zh || c.key),
           en: typeof c.en === 'string' && c.en ? c.en : (local.en || c.key),
           q: typeof c.q === 'string' && c.q ? c.q : (local.q || ''),
-          items: decorateVerified(Array.isArray(c.items) ? c.items.filter(p => p && typeof p === 'object' && typeof p.name === 'string' && p.name) : []),
+          items: cleanItems(c.items),
         }
       })
+      // Clean cat.groups[].items with the same rules as categories[].items so
+      // Discover counts and seeds never see malformed entries.
+      const groups = Array.isArray(j.groups) ? j.groups
+        .filter(g => g && typeof g === 'object' && typeof g.key === 'string' && g.key)
+        .map(g => ({ ...g, items: cleanItems(g.items) })) : []
       // Merge catalog.registry / catalog.verified object entries as supplements.
       const featured = v.featured.slice()
-      const seen = new Set(featured.map(p => p && p.name))
+      const seen = new Set(featured.map(p => p && keyOf(p.name)))
       for (const field of ['registry', 'verified']) {
         const arr = Array.isArray(j[field]) ? j[field] : []
         for (const x of arr) {
           if (!x || typeof x !== 'object') continue
-          const n = x.name || x.packageName
-          if (!n || seen.has(n)) continue
-          seen.add(n)
+          const n = typeof x.name === 'string' ? x.name.trim() : (typeof x.packageName === 'string' ? x.packageName.trim() : '')
+          const k = keyOf(n)
+          if (!n || !k || seen.has(k)) continue
+          seen.add(k)
           const src = names.get(n) || ''
           featured.push({
             name: n, version: x.version || '', description: x.description || '',
@@ -135,7 +150,7 @@ window.__ModuleLoader__.load({
           })
         }
       }
-      return { ...j, featured: decorateVerified(featured), categories, verifiedNames: names,
+      return { ...j, featured: decorateVerified(featured), categories, groups, verifiedNames: names,
         stale: Boolean(j && j.stale) }
     }
     let catalogCache = null   // { featured, categories, updatedAt, stale? } | null
@@ -243,7 +258,6 @@ window.__ModuleLoader__.load({
       const target = Array.isArray(info?.targets) ? info.targets[0] : null
       const install = target?.install || x.install || ''
       const owner = x.owner || String(x.fullName || '').split('/')[0]
-      const repoUrl = safeUrl(x.url) || (owner ? `https://github.com/${owner}/${x.name || ''}` : '')
       const vi = verifiedInfoOf(x)
       return {
         name, version: x.version || '',
@@ -284,7 +298,10 @@ window.__ModuleLoader__.load({
       const promise = Promise.all(jobs).then(groups => {
         const merged = []
         const seen = new Set()
-        for (const g of groups) for (const p of g) { if (!seen.has(p.name)) { seen.add(p.name); merged.push(p) } }
+        for (const g of groups) for (const p of g) {
+          const k = keyOf(p.name)
+          if (k && !seen.has(k)) { seen.add(k); merged.push(p) }
+        }
         const decorated = decorateVerified(merged)
         if (gen === indexGen) {
           indexVerifiedNames = verifiedNamesFromItems(merged)
@@ -309,8 +326,10 @@ window.__ModuleLoader__.load({
     function discoverCatalogPool(cat) {
       const out = [], seen = new Set()
       const add = p => {
-        if (!p || !p.name || seen.has(p.name)) return
-        seen.add(p.name); out.push(p)
+        if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name.trim()) return
+        const k = keyOf(p.name)
+        if (!k || seen.has(k)) return
+        seen.add(k); out.push(p)
       }
       if (cat && typeof cat === 'object') {
         if (Array.isArray(cat.featured)) for (const p of cat.featured) add(p)
@@ -319,48 +338,32 @@ window.__ModuleLoader__.load({
       }
       return out
     }
-    // Seed for the clicked card: catalog.groups for a big group (plus any
-    // matching categories[].items), full catalog pool for `all`, cat.items for
-    // legacy small-category catalogs, and local grouping when groups are absent.
+    // Seed and counts share ONE source: discoverCatalogPool deduped by keyOf +
+    // groupOf(p). A group's seed can never disagree with its displayed count.
     function discoverSeedFor(cat, active) {
       if (!active) return []
       if (!cat || typeof cat !== 'object') return []
-      if (active.key === 'all') return discoverCatalogPool(cat)
+      const pool = discoverCatalogPool(cat)
+      if (active.key === 'all') return pool
       if (GROUPS.some(g => g.key === active.key)) {
-        const out = [], seen = new Set()
-        const add = p => { if (p && p.name && !seen.has(p.name)) { seen.add(p.name); out.push(p) } }
-        const grp = Array.isArray(cat.groups) ? cat.groups.find(g => g && g.key === active.key) : null
-        if (grp && Array.isArray(grp.items)) for (const p of grp.items) add(p)
-        for (const c of (Array.isArray(cat.categories) ? cat.categories : [])) {
-          if (c && Array.isArray(c.items) && active.subcategories.includes(c.key)) {
-            for (const p of c.items) add(p)
-          }
-        }
-        // Old server without groups: classify catalog items locally instead of
-        // showing an empty group.
-        if (!grp && !Array.isArray(cat.groups)) {
-          for (const p of discoverCatalogPool(cat)) if (groupOf(p) === active.key) add(p)
-        }
-        return out
+        return pool.filter(p => groupOf(p) === active.key)
       }
       // Legacy small-category card: use its own items.
-      return Array.isArray(active.items) ? active.items.slice() : []
+      const out = [], seen = new Set()
+      for (const p of (Array.isArray(active.items) ? active.items : [])) {
+        if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name.trim()) continue
+        const k = keyOf(p.name)
+        if (k && !seen.has(k)) { seen.add(k); out.push(p) }
+      }
+      return out
     }
     function discoverGroupCounts(cat) {
-      const counts = {}
+      const counts = Object.create(null)
       for (const g of GROUPS) counts[g.key] = 0
       const pool = discoverCatalogPool(cat)
-      if (cat && Array.isArray(cat.groups) && cat.groups.length) {
-        for (const g of cat.groups) {
-          if (g && Object.prototype.hasOwnProperty.call(counts, g.key)) {
-            counts[g.key] = Array.isArray(g.items) ? g.items.length : counts[g.key]
-          }
-        }
-      } else {
-        for (const p of pool) {
-          const gk = groupOf(p)
-          counts[gk] = (counts[gk] || 0) + 1
-        }
+      for (const p of pool) {
+        const gk = groupOf(p)
+        if (Object.prototype.hasOwnProperty.call(counts, gk)) counts[gk]++
       }
       return { counts, all: pool.length }
     }
@@ -402,6 +405,7 @@ window.__ModuleLoader__.load({
         fromTo: '从', toVersion: '到', confirmUpdateBtn: '确认更新', cancel: '取消',
         updatingItem: '正在更新', noUpdatableHint: '当前没有可更新的插件（都为最新或不满足兼容要求）。',
         detailTitle: '详细说明',
+        homepage: '主页',
         serverSetup: '服务器设置', serverHint: '可选：填写自建缓存/翻译服务器地址以加速。留空则只用公开源，任何人装上都能用。',
         serverLabel: '服务器地址', serverPlaceholder: 'http://IP:8080（留空=公开源）', serverSave: '保存', serverClear: '清空',
         serverSaved: '服务器地址已保存', serverNeedReload: '设置已保存，重新打开市场即可生效',
@@ -421,6 +425,7 @@ window.__ModuleLoader__.load({
         sources: '数据源', addSource: '添加索引源', sourceHint: '可选：添加第三方插件索引（每行一个 URL），与 npm 结果合并。留空则只用默认源。',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: '索引源已保存', sourcesTip: '第三方索引需支持跨域(CORS)，不可达时自动跳过。',
         staleCached: '（缓存，服务器暂不可达）', dshOnly: '仅 DSH', unverified: '已应用但未能复核版本',
+        partialFailure: 'npm 第 {pages} 页失败（{reason}），仅显示已获取项',
         // #1 verified & audit basis
         verifiedBadge: '✓ 已验证',
         verifiedTip: source => `验证来源：${source}（社区/维护者登记依据，非 DSH 官方认证；仅表示有可核对的登记记录）`,
@@ -439,7 +444,7 @@ window.__ModuleLoader__.load({
         lifecycleStale: '维护停滞', lifecycleUnknown: '无法判定',
         lifecycleTip: '依据发布/更新时间判定：>180 天标「长期未更新」，>365 天标「维护停滞」；无可靠时间则标「无法判定」，不代表插件不可用。',
         // #6 multi-dimensional sort
-        sortStars: 'Stars', sortCompat: 'DSH 兼容度',
+        sortStars: '星标数', sortCompat: 'DSH 兼容度',
         sortStarsNone: '当前数据源没有 Stars 字段，Stars 排序无数据，已按周下载量回退。',
         sortCompatTip: '按元数据中声明的 DSH 版本要求与生态相关性排序；无声明项靠后，不代表不兼容，也不保证已验证兼容。',
         // #8 personal rating (local only)
@@ -458,6 +463,7 @@ window.__ModuleLoader__.load({
         opsNone: '本浏览器暂无安装/更新/卸载/启停记录。',
         opsActions: { install: '安装', update: '更新', remove: '卸载', enable: '启用',
           disable: '停用', checkUpdates: '检查更新', cancelInstall: '取消安装' },
+        opsOk: '成功', opsFail: '失败',
         opsExport: '导出诊断报告',
         opsExportOk: '诊断报告已复制到剪贴板（已尽量脱敏敏感信息）',
         opsExportFailed: '复制失败，请手动选择下方报告文本',
@@ -499,6 +505,7 @@ window.__ModuleLoader__.load({
         fromTo: 'from', toVersion: 'to', confirmUpdateBtn: 'Confirm update', cancel: 'Cancel',
         updatingItem: 'Updating', noUpdatableHint: 'Nothing to update (all up to date or not compatible).',
         detailTitle: 'README',
+        homepage: 'Homepage',
         serverSetup: 'Server', serverHint: 'Optional: set a self-hosted cache/translation server to speed things up. Leave empty for public sources only — works for everyone.',
         serverLabel: 'Server URL', serverPlaceholder: 'http://IP:8080 (empty = public)', serverSave: 'Save', serverClear: 'Clear',
         serverSaved: 'Server saved', serverNeedReload: 'Saved. Reopen the market to apply.',
@@ -518,6 +525,7 @@ window.__ModuleLoader__.load({
         sources: 'Data sources', addSource: 'Add index', sourceHint: 'Optional: add third-party plugin indexes (one URL per line), merged with npm results. Empty = default sources only.',
         sourcePlaceholder: 'https://example.com/index.json', sourceSaved: 'Indexes saved', sourcesTip: 'Third-party indexes need CORS; unreachable ones are skipped.',
         staleCached: ' (cached, server unreachable)', dshOnly: 'DSH only', unverified: 'Applied but version could not be verified',
+        partialFailure: 'npm page {pages} failed ({reason}); showing fetched items only',
         // #1 verified & audit basis
         verifiedBadge: '✓ Verified',
         verifiedTip: source => `Verified by ${source} (community / maintainer registry basis, not an official DSH certification; only indicates a checkable registration record)`,
@@ -555,6 +563,7 @@ window.__ModuleLoader__.load({
         opsNone: 'No install/update/remove/enable-disable records in this browser.',
         opsActions: { install: 'Install', update: 'Update', remove: 'Remove', enable: 'Enable',
           disable: 'Disable', checkUpdates: 'Check updates', cancelInstall: 'Cancel install' },
+        opsOk: 'OK', opsFail: 'FAIL',
         opsExport: 'Export diagnostic report',
         opsExportOk: 'Diagnostic report copied (sensitive information redacted where possible)',
         opsExportFailed: 'Copy failed, select the report below manually',
@@ -603,7 +612,9 @@ window.__ModuleLoader__.load({
       const map = isEn()
         ? { quota: 'Rate limit / daily quota reached. Try again later.', compat: 'Version incompatible — update DSH or the plugin.', permission: 'Permission denied. Check your access in the Plugins page.', restart: 'Needs a DSH restart to take effect.', network: 'Network error — check your connection and retry.', conflict: 'Conflicting state (already installed / not removable).', cancelled: 'Cancelled.', unknown: 'Something went wrong.' }
         : { quota: '配额已用完或请求过于频繁，请稍后再试。', compat: '版本不兼容——请升级 DSH 或该插件。', permission: '权限不足，请在插件管理器中检查授权。', restart: '需要重启 DSH 后生效。', network: '网络异常，请检查连接后重试。', conflict: '状态冲突（已安装 / 不可移除等）。', cancelled: '已取消。', unknown: '出错了，请重试。' }
-      return `${map[cat] || map.unknown}${raw && raw !== map[cat] ? `（${redactSensitive(raw.slice(0, 90))}）` : ''}`
+      const detail = raw && raw !== map[cat] ? redactSensitive(raw.slice(0, 90)) : ''
+      if (!detail) return map[cat] || map.unknown
+      return isEn() ? `${map[cat] || map.unknown} (${detail})` : `${map[cat] || map.unknown}（${detail}）`
     }
     function isEn() {
       try {
@@ -1495,22 +1506,43 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
     // ---- shared: fetch a batch of npm objects for a text query ----
     async function fetchNpm(text, size, from) {
       const qs = `text=${encodeURIComponent(text)}&size=${size}` + (from ? `&from=${from}` : '')
-      const res = await fetch(`${SEARCH}?${qs}`, { headers: { accept: 'application/json' } })
-      if (!res.ok) throw new Error('HTTP ' + res.status)
-      const data = await res.json()
-      return Array.isArray(data.objects) ? data.objects : []
+      const url = `${SEARCH}?${qs}`
+      // 10s timeout + one bounded backoff retry for 429/5xx only; other errors surface.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
+        let timedOut = false
+        const timer = ctl ? setTimeout(() => { timedOut = true; ctl.abort() }, NPM_TIMEOUT_MS) : null
+        let retryable = false
+        try {
+          const res = await fetch(url, { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
+          if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+            retryable = true
+            try { if (res.body && res.body.cancel) res.body.cancel() } catch {}
+          } else {
+            if (!res.ok) throw new Error('HTTP ' + res.status)
+            const data = await res.json()
+            return Array.isArray(data.objects) ? data.objects : []
+          }
+        } catch (ex) {
+          if (timedOut) throw new Error('npm request timed out')
+          throw ex
+        } finally { if (timer) clearTimeout(timer) }
+        if (retryable) await sleep(700 + Math.floor(Math.random() * 300))
+      }
+      throw new Error('HTTP 429/5xx after retry')
     }
     function ghAvatar(repoUrl) {
       const m = String(repoUrl || '').match(/github\.com[\/:]([^\/]+)\//i)
       return m && /^[A-Za-z0-9_.-]+$/.test(m[1]) ? `https://github.com/${m[1]}.png?size=80` : ''
     }
     function mapObj(o) {
-      const p = o.package || {}, links = p.links || {}
+      const p = (o && o.package) || {}, links = p.links || {}
+      if (typeof p.name !== 'string' || !p.name.trim()) return null
       return {
-        name: p.name || '', version: p.version || '',
-        description: (p.description || '').slice(0, 300),
-        weekly: o.downloads?.weekly || 0,
-        npmUrl: safeUrl(links.npm) || `https://www.npmjs.com/package/${p.name || ''}`,
+        name: p.name.trim(), version: p.version || '',
+        description: String(p.description || '').slice(0, 300),
+        weekly: (o.downloads && o.downloads.weekly) || 0,
+        npmUrl: safeUrl(links.npm) || `https://www.npmjs.com/package/${p.name.trim()}`,
         avatar: ghAvatar(links.repository) || ghAvatar(p.repository?.url),
         updated: p.date || '',
       }
@@ -1539,8 +1571,9 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const myRate = getRating(p.name)
       const vi = verifiedInfoOf(p)
       const pk = primaryPurposeOf(p)
+      const pkLabel = pk ? purposeLabel(pk, isEn()) : ''
       const terms = Array.isArray(highlight) ? highlight : []
-      const titleText = p.category || p.name
+      const titleText = p.name
       const [desc, setDesc] = useState(p.description || '')
       useEffect(() => {
         const original = p.description || ''
@@ -1559,14 +1592,16 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           h('div', { className: 'dsmm-feat-ident' },
             h('span', { className: 'dsmm-feat-name', title: p.name },
               terms.length ? h(HighlightText, { text: titleText, terms }) : titleText),
-            h('span', { className: 'dsmm-pkgname', title: p.name }, p.name)),
+            // No duplicate package-id row when the title already shows p.name;
+            // category is displayed in the meta pill below.
+            null),
           h('button', { className: 'dsmm-star' + (fav ? ' on' : ''), title: fav ? t.unfavorite : t.favorite,
             onClick: () => toggleFavorite(p.name) }, fav ? '★' : '☆')),
         // meta: category pill + downloads pill + source
         h('div', { className: 'dsmm-feat-meta' },
           hot && h('span', { className: 'dsmm-tag biz' }, '🔥 ' + t.hot),
           h('span', { className: 'dsmm-badge' }, p.category || (isEn() ? 'Plugin' : '插件')),
-          pk && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, purposeLabel(pk, isEn())),
+          pkLabel && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, pkLabel),
           vi.verified
             ? h('span', { className: 'dsmm-pill', title: verifiedTipText(vi, t) }, t.verifiedBadge)
             : vi.audit && h('span', { className: 'dsmm-pill', title: t.auditOnlyTip }, t.auditOnlyBadge),
@@ -1636,6 +1671,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const coverSrc = detail.cover || ''
       const vi = verifiedInfoOf(detail)
       const pk = primaryPurposeOf(detail)
+      const pkLabel = pk ? purposeLabel(pk, isEn()) : ''
       const myRate = getRating(detail.name)
       const pinCmd = `dsh plugin install ${detail.name}@${detail.version || '<version>'}`
       // Only an installed bundle's `update === 'git'` proves a git source;
@@ -1657,7 +1693,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             h('h2', { className: 'dsmd-name' }, detail.name, h('span', { className: 'dsmm-ver' }, '@' + detail.version)),
             h('p', { className: 'dsmd-sub' }, h(AutoText, { text: detail.ghDesc || detail.description || '' })),
             h('div', { className: 'dsmd-tags' },
-              pk && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, purposeLabel(pk, isEn())),
+              pkLabel && h('span', { className: 'dsmm-pill', title: t.purposeBadge }, pkLabel),
               vi.verified
                 ? h('span', { className: 'dsmm-pill', title: verifiedTipText(vi, t) }, t.verifiedBadge)
                 : vi.audit
@@ -1675,7 +1711,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         h('div', { className: 'dsmd-facts' },
           h('div', { className: 'dsmd-fact' }, h('b', null, t.license), h('span', null, detail.license || '—')),
           detail.node && h('div', { className: 'dsmd-fact' }, h('b', null, 'Node'), h('span', null, detail.node)),
-          safeUrl(detail.homepage) && h('div', { className: 'dsmd-fact' }, h('b', null, 'Homepage'),
+          safeUrl(detail.homepage) && h('div', { className: 'dsmd-fact' }, h('b', null, t.homepage || '主页'),
             h('span', null, h('a', { className: 'dsmm-link', href: safeUrl(detail.homepage), target: '_blank', rel: 'noreferrer' }, safeUrl(detail.homepage).replace(/^https?:\/\//, '').slice(0, 32) + ' ↗'))),
           h('div', { className: 'dsmd-fact' }, h('b', null, 'npm'),
             h('span', null, h('a', { className: 'dsmm-link', href: `https://www.npmjs.com/package/${detail.name}`, target: '_blank', rel: 'noreferrer' }, t.open)))),
@@ -1749,8 +1785,11 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         Promise.all([loadCatalog(), loadExtraIndexes()]).then(([cat, extra]) => {
           if (!alive) return
           const mergeExtra = (base) => {
-            const seen = new Set(base.map(p => p.name))
-            for (const p of extra) if (!seen.has(p.name)) { base.push(p); seen.add(p.name) }
+            const seen = new Set(base.map(p => keyOf(p.name)))
+            for (const p of extra) {
+              const k = keyOf(p.name)
+              if (k && !seen.has(k)) { seen.add(k); base.push(p) }
+            }
             return decorateVerified(base)
           }
           if (cat && cat.featured.length) {
@@ -1761,7 +1800,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           return fetchNpm(DSH_SEARCH, 250)
             .then(objs => {
               if (!alive) return
-              const list = mergeExtra(objs.map(mapObj).filter(p => p.name)).sort((a, b) => b.weekly - a.weekly).slice(0, 100)
+              const list = mergeExtra(objs.map(mapObj).filter(p => p && p.name)).sort((a, b) => b.weekly - a.weekly).slice(0, 100)
               setItems(list); setStatus('done'); writeCache(LS, 'home', list)
             })
         })
@@ -1806,6 +1845,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const [items, setItems] = useState(init ? init.items : [])
       const [status, setStatus] = useState(init ? init.status : 'idle')
       const [err, setErr] = useState(init ? init.err : '')
+      const [partial, setPartial] = useState(init ? init.partial : '')
       const [q, setQ] = useState(init ? init.q : '')
       const [useCat, setUseCat] = useState(init ? init.useCat : false)
       const [sort, setSort] = useState(init ? init.sort : 'hot')
@@ -1818,26 +1858,29 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       // Report current view state so entering detail can snapshot it and restore
       // the exact big group / small category / keyword / page / filters on back.
       useEffect(() => {
-        if (onState) onState({ view: 'discover', active, sub, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
-      }, [active, sub, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
+        if (onState) onState({ view: 'discover', active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
+      }, [active, sub, items, status, err, partial, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
       const cats = (catalogCache && catalogCache.categories && catalogCache.categories.length)
         ? catalogCache.categories : CATEGORIES
       const groups = GROUPS.length ? GROUPS : (CATEGORY_RULES.groups || [])
 
-      async function run(query, target) {
+      async function run(query, target, keyword) {
         if (!query.trim() && !target) return
         const id = ++reqRef.current
         const LS = typeof localStorage !== 'undefined' ? localStorage : null
-        const ck = 'discover:' + (target ? target.key : query)
-        const cached = readCache(LS, ck, 30 * 60 * 1000)
-        setErr(''); setPage(0)
+        const nq = String(keyword || '').trim().toLowerCase()
+        const ck = 'discover:' + (target ? target.key : query) + ':' + nq
+        const cached = readCache(LS, ck, DISCOVER_CACHE_TTL)
+        setErr(''); setPartial(''); setPage(0)
+        // Server-curated seed for this big group (or every catalog item for
+        // `all`), never capped: merge the full multi-page npm scan so every
+        // searchable DSH plugin lands in Discover.
+        const seed = decorateVerified(discoverSeedFor(catalogCache, target))
+        // Only mark `sourceServer` when a catalog seed actually participates.
+        setUseCat(seed.length > 0)
         if (cached && cached.length) { setItems(decorateVerified(cached)); setStatus('done') } else setStatus('loading')
         try {
-          // Server-curated seed for this big group (or every catalog item for
-          // `all`), never capped: merge the full multi-page npm scan so every
-          // searchable DSH plugin lands in Discover.
-          const seed = decorateVerified(discoverSeedFor(catalogCache, target))
-          const seen = new Set(seed.map(p => p && p.name))
+          const seen = new Set(seed.map(p => p && keyOf(p.name)).filter(Boolean))
           const list = seed
           const isBig = target && groups.some(g => g.key === target.key)
           const keepGroup = isBig && target.key !== 'all' ? target.key : ''
@@ -1847,46 +1890,62 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             if (keepSub) return subcategoryOf(p) === keepSub
             return true
           }
+          const failures = []
           try {
             // 4 pages x 250 mirrors deploy-server/refresh.py's full npm scan.
             for (let p = 0; p < 4; p++) {
-              const objs = await fetchNpm(query, 250, p * 250)
+              if (p > 0) await sleep(NPM_PAGE_GAP_MS)
+              if (id !== reqRef.current) return
+              let objs
+              try { objs = await fetchNpm(query, 250, p * 250) }
+              catch (ex) {
+                failures.push({ page: p + 1, reason: String(ex?.message ?? ex) })
+                break // stop paging on failure; report partial results honestly
+              }
               if (id !== reqRef.current) return
               for (const o of objs) {
                 const item = mapObj(o)
-                if (!item.name || seen.has(item.name)) continue
+                if (!item || !item.name || seen.has(keyOf(item.name))) continue
                 if (!isDshRelated(item)) continue  // DSH-ecosystem packages only
                 if (!keep(item)) continue
-                seen.add(item.name); list.push(item)
+                seen.add(keyOf(item.name)); list.push(item)
               }
               if (objs.length < 250) break
             }
-          } catch (_) { /* npm failed: still show the server-curated seed */ }
+          } catch (_) { /* defensive: per-page failures are recorded above */ }
           // merge third-party indexes (best-effort; skip on failure)
           try {
             const extra = await loadExtraIndexes()
             for (const p of extra) {
-              if (!p.name || seen.has(p.name)) continue
+              if (!p || !p.name || seen.has(keyOf(p.name))) continue
               if (!keep(p)) continue
-              seen.add(p.name); list.push(p)
+              seen.add(keyOf(p.name)); list.push(p)
             }
           } catch (_) {}
           if (id !== reqRef.current) return
+          if (failures.length) {
+            const pages = failures.map(f => f.page).join('、')
+            const reason = failures.map(f => f.reason).filter(Boolean).map(r => errorText(r)).join('；')
+            if (t.partialFailure) {
+              setPartial(t.partialFailure.replace('{pages}', () => pages).replace('{reason}', () => reason))
+            }
+          }
           list.sort((a, b) => (b.weekly || 0) - (a.weekly || 0))
           const decorated = decorateVerified(list)
-          setItems(decorated); setStatus('done'); writeCache(LS, ck, decorated)
+          setItems(decorated); setStatus('done')
+          // A partial npm scan must never be cached as complete data for 30 min.
+          if (!failures.length) writeCache(LS, ck, decorated)
         } catch (ex) { if (id === reqRef.current) { setErr(String(ex?.message ?? ex)); setStatus(cached && cached.length ? 'done' : 'error') } }
       }
       function pick(group) {
         setActive(group); setSub(''); setQ('')
         setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all')
-        setPage(0)
-        setUseCat(!!(catalogCache && (catalogCache.groups || group.items || catalogCache.featured)))
-        run(DSH_SEARCH, group)
+        setPage(0); setPartial('')
+        run(DSH_SEARCH, group, '')
       }
       function back() {
         ++reqRef.current
-        setActive(null); setSub(''); setItems([]); setStatus('idle'); setUseCat(false)
+        setActive(null); setSub(''); setItems([]); setStatus('idle'); setUseCat(false); setPartial('')
       }
       useEffect(() => {
         let alive = true
@@ -1908,7 +1967,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
               onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c) } } },
               h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : (c.zh || c.key)),
               h('div', { className: 'dsmm-cat-card-sub' },
-                catalogCache ? `${c.count} ${t.catCount}` : t.pickCat)))))
+                catalogCache && all ? `${c.count} ${t.catCount}` : t.pickCat)))))
       }
       const terms = q.trim().split(/\s+/).filter(Boolean)
       // Small-category pills filter the already-loaded items locally — no new
@@ -1916,7 +1975,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const subKeys = active.key === 'all'
         ? Array.from(new Set(groups.flatMap(g => g.subcategories)))
         : (Array.isArray(active.subcategories) ? active.subcategories : [])
-      const subCounts = {}
+      const subCounts = Object.create(null)
       for (const p of items) {
         const sk = subcategoryOf(p)
         subCounts[sk] = (subCounts[sk] || 0) + 1
@@ -1937,14 +1996,29 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             `${t.subAll} (${items.length})`),
           subKeys.map(sk => {
             const sc = cats.find(c => c.key === sk)
-            const label = isEn() ? (sc ? (sc.en || sc.zh) : sk) : (sc ? (sc.zh || sc.en) : sk)
+            const builtin = CATEGORIES.find(c => c.key === sk)
+            // Built-in 11-category labels (incl. `other`) win over an old server's
+            // raw key so "其他插件" never degrades to "other".
+            const known = (builtin && (isEn() ? (builtin.en || builtin.zh) : (builtin.zh || builtin.en)))
+              || purposeLabel(sk, isEn())
+            const server = isEn() ? (sc && (sc.en || sc.zh)) : (sc && (sc.zh || sc.en))
+            const label = known || server || sk
             return h('button', { key: sk, type: 'button',
               className: 'dsmm-pill' + (sub === sk ? ' on' : ''),
               'aria-pressed': sub === sk ? 'true' : 'false',
               onClick: () => { setPage(0); setSub(sk) } },
               `${label} (${subCounts[sk] || 0})`)
           })),
-        h('form', { className: 'dsmm-bar', onSubmit: e => { e.preventDefault(); setPage(0); run(DSH_SEARCH, active) } },
+        h('form', { className: 'dsmm-bar', onSubmit: e => {
+          e.preventDefault(); setPage(0)
+          const term = q.trim()
+          if (!term) {
+            // Empty keyword: reuse the current group's results; no duplicate 4-page scan.
+            if (!items.length || status === 'error') run(DSH_SEARCH, active, '')
+            return
+          }
+          run(`${DSH_SEARCH} ${term}`, active, term)
+        } },
           h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh,
             onChange: e => { setQ(e.target.value); setPage(0) } }),
           h('button', { className: 'dsmm-btn', type: 'submit' }, t.search)),
@@ -1984,8 +2058,10 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             : filtered.length === 0 ? h(EmptyState, { icon: '🔎', title: t.noResult,
                 sub: isEn() ? 'No plugin matches the current filters.' : '当前筛选条件下没有插件，试试清空筛选。' })
             : h('p', { className: 'dsmm-hint' }, `${filtered.length} / ${items.length} ${t.catCount}` +
-                (useCat ? ' · ' + t.sourceServer : ' · ' + t.sourcePublic))
+                (useCat ? ' · ' + t.sourceServer : ' · ' + t.sourcePublic) +
+                (useCat && catalogCache && catalogCache.stale ? (t.staleCached || '') : ''))
         })(),
+        partial && h('p', { className: 'dsmm-hint dsmm-err', role: 'status' }, partial),
         status !== 'loading' && (() => {
           const PAGE_SIZE = 60
           const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE))
@@ -2212,7 +2288,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             return ops.length === 0 ? h('p', { className: 'dsmm-hint', style: { margin: '8px 0 0' } }, t.opsNone)
               : h('div', null, ops.map((o, i) => h('div', { className: 'dsmm-kv', key: i },
                 h('b', null, String(o.time || '').replace('T', ' ').slice(0, 19) + ' · ' + (t.opsActions[o.action] || o.action) + ':'),
-                ' ' + redactSensitive(o.name || '—') + (o.application ? ` [${redactSensitive(o.application)}]` : '') + ' · ' + (o.ok ? 'OK' : (redactSensitive(o.error) || 'FAIL')))))
+                ' ' + redactSensitive(o.name || '—') + (o.application ? ` [${redactSensitive(o.application)}]` : '') + ' · ' + (o.ok ? t.opsOk : (redactSensitive(o.error) || t.opsFail)))))
           })()),
         h('div', { className: 'dsmm-actions', style: { marginBottom: 0 } },
           h('button', { className: 'dsmm-btn secondary', onClick: () => {
@@ -2378,11 +2454,14 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
           // was mostly noise); cap to 250 per registry limit.
           const objs = await fetchNpm(term, 250)
           if (id !== searchReqRef.current) return
-          let list = objs.map(mapObj).filter(p => p.name)
+          let list = objs.map(mapObj).filter(p => p && p.name)
           try {
             const extra = await loadExtraIndexes()
-            const seen = new Set(list.map(p => p.name))
-            for (const p of extra) if (!seen.has(p.name)) { seen.add(p.name); list.push(p) }
+            const seen = new Set(list.map(p => keyOf(p.name)))
+            for (const p of extra) {
+              const k = keyOf(p.name)
+              if (k && !seen.has(k)) { seen.add(k); list.push(p) }
+            }
           } catch (_) {}
           if (searchDshOnly) list = list.filter(isDshRelated)
           list.sort((a, b) => b.weekly - a.weekly)
@@ -2500,7 +2579,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
               for (let i = 0; i < lines.length && targets.length < 40; i++) {
                 const L = lines[i]
                 if (/^\s*(```|!\[|\||<)/.test(L) || !looksEnglish(L)) continue
-                const cleaned = L.replace(/^#+\s*/, '').replace(/^\s*(?:[-*+]|\d+\.)\s*/, '')
+                const isHeading = /^#{1,3}\s+/.test(L)
+                const isList = /^\s*(?:[-*+]|\d+\.)\s+/.test(L)
+                let cleaned = isHeading ? L.replace(/^#{1,3}\s+/, '')
+                  : isList ? L.replace(/^\s*(?:[-*+]|\d+\.)\s+/, '') : L
+                // Match Markdown's paragraph lookup key (links -> label, strip ** and `).
+                if (!isHeading && !isList) cleaned = cleaned.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*/g, '').replace(/`/g, '')
                 if (looksEnglish(cleaned) && cleaned.length > 8) targets.push({ i, text: cleaned })
               }
               if (targets.length) translateMany(targets.map(x => x.text)).then(done => {
@@ -2528,12 +2612,15 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         if (!face || !name) return
         installInflightRef.current = true
         let off = () => {}
+        // Hoisted outside the first try: the second try must read the same spec/requestId.
+        let spec = ''
+        let requestId = ''
         try {
           // market-pro: honor the chosen install target/version; blank version = latest
           const ver = (installVersion || '').trim().replace(/^v/i, '')
-          const spec = ver ? `${name}@${ver}` : name
+          spec = ver ? `${name}@${ver}` : name
           setInstallTarget(null)
-          const requestId = face.newId()
+          requestId = face.newId()
           setInstallReq({ id: requestId, name: spec })
           setInstallPendingBuilds(null)
           setInstallStage(t.installStageCheck)

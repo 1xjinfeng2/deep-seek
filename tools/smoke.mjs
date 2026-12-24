@@ -280,9 +280,17 @@ if (factory) {
         console.log('APPLY FAILED: ' + e.stack)
         process.exitCode = 1
       }
+    } else {
+      console.log('APPLY FAILED: factory did not return an apply function')
+      failed.push('missing apply function')
+      process.exitCode = 1
     }
   } catch (e) {
     console.log('FACTORY FAILED: ' + e.stack)
     process.exitCode = 1
   }
+} else {
+  console.log('FACTORY FAILED: no factory captured from module loader')
+  failed.push('no factory captured')
+  process.exitCode = 1
 }

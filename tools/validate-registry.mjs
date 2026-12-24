@@ -11,6 +11,7 @@ const REGISTRY = path.join(ROOT, 'registry')
 const SCHEMA_PATH = path.join(REGISTRY, 'schema.json')
 const VERIFIED_PATH = path.join(REGISTRY, 'verified.json')
 const PLUGINS_DIR = path.join(REGISTRY, 'plugins')
+const CATEGORIES_PATH = path.join(ROOT, 'deploy-server', 'categories.json')
 
 const args = process.argv.slice(2)
 const HELP = args.includes('--help') || args.includes('-h')
@@ -41,7 +42,7 @@ const BANNED_VERIFIED = ['dsh-market-pro', 'dsh-xdpool']
 const DANGEROUS_KEYS = new Set([
   'script', 'scripts', 'install', 'postinstall', 'preinstall', 'exec', 'command',
   'commands', 'hooks', 'code', 'eval', 'run', 'binary', 'payload', 'url', 'endpoints',
-  '__proto__', 'constructor', 'prototype',
+  '__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty',
 ])
 const NPM_NAME_RE = /^(?:@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/)?[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -51,6 +52,11 @@ const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
 // URL semantics are authoritatively enforced by checkHttpsUrl below.
 const EXPECTED_URL_PATTERN = '^https://(?![^/]*@)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::\\d{1,5})?(?:/[^\\s\\u0000-\\u001f\\u007f]*)?$'
 const EXPECTED_ID_PATTERN = '^(?:@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/)?[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$'
+const EXPECTED_CATEGORY_PATTERN = '^[a-z0-9][a-z0-9-]{0,31}$'
+const EXPECTED_ADDEDAT_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$'
+const EXPECTED_TAG_PATTERN = '^[a-z0-9][a-z0-9._-]*$'
+const EXPECTED_REQUIRED = ['id', 'name', 'description', 'category', 'purpose', 'verified', 'addedAt', 'tags', 'maintainers']
+const VERIFIED_TOP_LEVEL = new Set(['version', 'updatedAt', 'sources', 'verified'])
 
 const errors = []
 const fail = (file, message) => errors.push({ file: relative(file), message })
@@ -65,6 +71,31 @@ function readJson(file) {
   }
 }
 
+// Input config files must be regular files whose real path stays inside ROOT,
+// so a symlink/junction cannot swap in a weakened schema or whitelist.
+function readTrustedJson(file) {
+  try {
+    const st = fs.lstatSync(file)
+    if (st.isSymbolicLink()) {
+      fail(file, '输入文件不得为符号链接（含 junction）')
+      return null
+    }
+    if (!st.isFile()) {
+      fail(file, '输入文件必须是普通文件')
+      return null
+    }
+    const real = fs.realpathSync(file)
+    if (!isInside(real, ROOT)) {
+      fail(file, '输入文件真实路径超出项目根目录')
+      return null
+    }
+  } catch (err) {
+    fail(file, `输入文件不可访问：${err.message}`)
+    return null
+  }
+  return readJson(file)
+}
+
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
@@ -74,18 +105,59 @@ function isInside(target, root) {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
 
-function validateSchemaGuard(schema) {
+function readCategoryKeys(file) {
+  const data = readTrustedJson(file)
+  if (!data) return null
+  if (!isPlainObject(data) || !Array.isArray(data.categories) || data.categories.length === 0) {
+    fail(file, 'categories.json categories 必须是非空数组')
+    return null
+  }
+  const keys = new Set()
+  for (const c of data.categories) {
+    if (!isPlainObject(c) || typeof c.key !== 'string' || !new RegExp(EXPECTED_CATEGORY_PATTERN).test(c.key)) {
+      fail(file, `categories.json 含非法小类键：${JSON.stringify(c && c.key)}`)
+      continue
+    }
+    if (keys.has(c.key)) fail(file, `categories.json 含重复小类键：${c.key}`)
+    keys.add(c.key)
+  }
+  if (!Array.isArray(data.groups) || data.groups.length === 0) {
+    fail(file, 'categories.json groups 必须是非空数组')
+  } else {
+    const covered = new Set()
+    for (const g of data.groups) {
+      if (!isPlainObject(g) || typeof g.key !== 'string' || !Array.isArray(g.subcategories)) {
+        fail(file, 'categories.json 每个 group 必须含 key 与 subcategories 数组')
+        continue
+      }
+      for (const s of g.subcategories) {
+        if (typeof s !== 'string' || !keys.has(s)) {
+          fail(file, `categories.json group "${g.key}" 含未在小类中定义的子分类：${JSON.stringify(s)}`)
+        } else if (covered.has(s)) {
+          fail(file, `categories.json 小类 "${s}" 被多个 group 重复归类`)
+        } else {
+          covered.add(s)
+        }
+      }
+    }
+    for (const k of keys) {
+      if (!covered.has(k)) fail(file, `categories.json 小类 "${k}" 未被任何 group 收录`)
+    }
+  }
+  return keys
+}
+
+function validateSchemaGuard(schema, categoryKeys) {
   if (!isPlainObject(schema)) return
   if (schema.type !== 'object') fail(SCHEMA_PATH, 'schema.json 顶层必须是对象')
   if (schema.additionalProperties !== false) {
     fail(SCHEMA_PATH, 'schema.json 必须设置 additionalProperties: false，防止放行任意字段')
   }
   const required = Array.isArray(schema.required) ? schema.required : []
-  for (const key of ['id', 'name', 'description', 'verified']) {
-    if (!required.includes(key)) fail(SCHEMA_PATH, `schema.json 顶层 required 必须包含 "${key}"`)
-  }
-  if (required.includes('verifiedBy')) {
-    fail(SCHEMA_PATH, 'schema.json 顶层 required 不应包含 verifiedBy（应由 allOf.then 条件必填）')
+  if (required.length !== EXPECTED_REQUIRED.length
+      || !required.every(k => typeof k === 'string' && EXPECTED_REQUIRED.includes(k))
+      || !EXPECTED_REQUIRED.every(k => required.includes(k))) {
+    fail(SCHEMA_PATH, `schema.json 顶层 required 必须与 9 项完全一致：${EXPECTED_REQUIRED.join(', ')}`)
   }
   const props = isPlainObject(schema.properties) ? schema.properties : null
   if (!props) {
@@ -94,6 +166,21 @@ function validateSchemaGuard(schema) {
   }
   if (!isPlainObject(props.id) || props.id.pattern !== EXPECTED_ID_PATTERN) {
     fail(SCHEMA_PATH, 'schema.json id pattern 不得放宽（须为合法 npm 包名且禁止尾点 / 尾横线）')
+  }
+  if (!isPlainObject(props.category) || !Array.isArray(props.category.enum)
+      || !categoryKeys || props.category.enum.length !== categoryKeys.size
+      || !props.category.enum.every(k => categoryKeys.has(k))) {
+    fail(SCHEMA_PATH, `schema.json category enum 必须与 deploy-server/categories.json 的小类键集合一致（${categoryKeys ? [...categoryKeys].join(', ') : '无法读取 categories.json'}）`)
+  }
+  if (!isPlainObject(props.purpose) || props.purpose.pattern !== EXPECTED_CATEGORY_PATTERN) {
+    fail(SCHEMA_PATH, 'schema.json purpose pattern 不得放宽（须为 kebab-case 独立场景标签）')
+  }
+  if (!isPlainObject(props.addedAt) || props.addedAt.pattern !== EXPECTED_ADDEDAT_PATTERN) {
+    fail(SCHEMA_PATH, 'schema.json addedAt pattern 不得放宽（须为 YYYY-MM-DD）')
+  }
+  if (!isPlainObject(props.tags) || !isPlainObject(props.tags.items)
+      || props.tags.items.pattern !== EXPECTED_TAG_PATTERN) {
+    fail(SCHEMA_PATH, 'schema.json tags.items pattern 不得放宽（须为小写字母/数字开头且仅含小写字母数字 . _ -）')
   }
   for (const key of ['repository', 'homepage']) {
     if (!isPlainObject(props[key]) || props[key].type !== 'string' || props[key].pattern !== EXPECTED_URL_PATTERN) {
@@ -194,6 +281,9 @@ function checkDate(value, file, label, allowDateTime = false) {
 }
 
 function validateValue(value, schema, file, label) {
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    fail(file, `${label} 必须为以下取值之一：${schema.enum.join(', ')}`)
+  }
   const type = schema.type
   if (type === 'object') {
     if (!isPlainObject(value)) {
@@ -202,16 +292,16 @@ function validateValue(value, schema, file, label) {
     }
     const props = schema.properties || {}
     for (const key of Object.keys(value)) {
-      if (schema.additionalProperties === false && !(key in props)) {
+      if (schema.additionalProperties === false && !Object.prototype.hasOwnProperty.call(props, key)) {
         const hint = DANGEROUS_KEYS.has(key.toLowerCase()) ? '（危险字段）' : ''
         fail(file, `${label} 含禁止的额外字段 "${key}"${hint}`)
       }
     }
     for (const req of schema.required || []) {
-      if (!(req in value)) fail(file, `${label} 缺少必填字段 "${req}"`)
+      if (!Object.prototype.hasOwnProperty.call(value, req)) fail(file, `${label} 缺少必填字段 "${req}"`)
     }
     for (const [key, sub] of Object.entries(props)) {
-      if (key in value) validateValue(value[key], sub, file, `${label}.${key}`)
+      if (Object.prototype.hasOwnProperty.call(value, key)) validateValue(value[key], sub, file, `${label}.${key}`)
     }
     return
   }
@@ -269,13 +359,16 @@ function validateValue(value, schema, file, label) {
   }
 }
 
-function validateManifest(value, schema, file) {
+function validateManifest(value, schema, file, categoryKeys) {
   const before = errors.length
   validateValue(value, schema, file, 'manifest')
   checkDangerousKeys(value, file, 'manifest')
   if (!isPlainObject(value)) return null
+  if (typeof value.category === 'string' && categoryKeys && !categoryKeys.has(value.category)) {
+    fail(file, `manifest.category "${value.category}" 不在 deploy-server/categories.json 的小类键集合中（${[...categoryKeys].join(', ')}）`)
+  }
   for (const key of ['repository', 'homepage']) {
-    if (key in value) checkHttpsUrl(value[key], file, `manifest.${key}`)
+    if (Object.prototype.hasOwnProperty.call(value, key)) checkHttpsUrl(value[key], file, `manifest.${key}`)
   }
   if (typeof value.addedAt === 'string') checkDate(value.addedAt, file, 'manifest.addedAt')
   // AllOf conditional: verified=true requires a non-blank verifiedBy.
@@ -346,6 +439,13 @@ function validateWhitelist(data, file) {
     fail(file, 'verified.json 顶层必须是对象')
     return null
   }
+  checkDangerousKeys(data, file, 'verified.json')
+  for (const key of Object.keys(data)) {
+    if (!VERIFIED_TOP_LEVEL.has(key)) {
+      const hint = DANGEROUS_KEYS.has(key.toLowerCase()) ? '（危险字段）' : ''
+      fail(file, `verified.json 含禁止的顶层字段 "${key}"${hint}`)
+    }
+  }
   if (data.version !== 1) fail(file, 'verified.json version 必须为 1')
   checkDate(data.updatedAt, file, 'verified.json updatedAt', true)
   if (!isPlainObject(data.sources) || Object.keys(data.sources).length === 0) {
@@ -373,9 +473,10 @@ function validateWhitelist(data, file) {
 }
 
 function main() {
-  const schema = readJson(SCHEMA_PATH)
-  validateSchemaGuard(schema)
-  const verified = readJson(VERIFIED_PATH)
+  const schema = readTrustedJson(SCHEMA_PATH)
+  const categoryKeys = readCategoryKeys(CATEGORIES_PATH)
+  validateSchemaGuard(schema, categoryKeys)
+  const verified = readTrustedJson(VERIFIED_PATH)
   let whitelist = new Set()
   if (verified) whitelist = validateWhitelist(verified, VERIFIED_PATH) || new Set()
 
@@ -394,7 +495,7 @@ function main() {
   const manifestById = new Map()
   for (const file of files) {
     const data = readJson(file)
-    const manifest = schema && data ? validateManifest(data, schema, file) : null
+    const manifest = schema && data ? validateManifest(data, schema, file, categoryKeys) : null
     if (!manifest) continue
     if (BANNED_VERIFIED.includes(manifest.id)) {
       fail(file, `禁止登记的已移除插件：${manifest.id}`)
@@ -428,6 +529,8 @@ function main() {
   const summary = {
     ok: errors.length === 0,
     schema: relative(SCHEMA_PATH),
+    categories: relative(CATEGORIES_PATH),
+    categoryCount: categoryKeys ? categoryKeys.size : 0,
     whitelist: relative(VERIFIED_PATH),
     whitelistCount: whitelist.size,
     manifests: files.length,

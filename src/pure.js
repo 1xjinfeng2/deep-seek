@@ -18,6 +18,21 @@ function versionNewer(a, b) {
   // Same numeric core: a stable release is newer than a prerelease of that version
   // (0.3.0-rc.1 -> 0.3.0 must be offered as an update).
   const aPre = sa.includes('-'), bPre = sb.includes('-')
+  if (aPre && bPre) {
+    // Semver prerelease precedence: numeric identifiers compare numerically,
+    // numeric < alphanumeric, alphanumeric lexicographically, more fields > fewer.
+    const ta = sa.slice(sa.indexOf('-') + 1).split('.')
+    const tb = sb.slice(sb.indexOf('-') + 1).split('.')
+    for (let i = 0; i < Math.min(ta.length, tb.length); i++) {
+      const x = ta[i], y = tb[i]
+      if (x === y) continue
+      const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y)
+      if (nx && ny) return Number(x) > Number(y)
+      if (nx !== ny) return nx  // numeric identifier has lower precedence than non-numeric
+      return x > y
+    }
+    return ta.length > tb.length
+  }
   return bPre && !aPre
 }
 function isPrereleaseVersion(v) { return String(v || '').split('+')[0].includes('-') }
@@ -119,7 +134,7 @@ const CATEGORY_TO_PURPOSE = Object.fromEntries(PURPOSES.map(c => [c.key, c.key])
 // rules = CATEGORY_RULES (injected at build time); returns best key or ''.
 function classifyByRules(p, rules) {
   if (!p || typeof p !== 'object' || !rules || !Array.isArray(rules.categories)) return ''
-  if (typeof p.category === 'string' && p.category) return p.category
+  if (typeof p.category === 'string' && p.category.trim()) return p.category.trim()
   const name = String(p.name || '').toLowerCase()
   const desc = String(p.description || '').toLowerCase()
   const kws = Array.isArray(p.keywords) ? p.keywords.filter(k => typeof k === 'string').join(' ').toLowerCase() : ''
@@ -145,7 +160,12 @@ function classifyByRules(p, rules) {
 }
 function purposesOf(p) {
   const rules = typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null
-  const key = classifyByRules(p, rules)
+  if (!p || typeof p !== 'object' || !rules || !Array.isArray(rules.categories)) return []
+  const raw = classifyByRules(p, rules)
+  // Unclassified plugins land in the valid `other` purpose (matching subcategoryOf),
+  // so never produce an empty pill; an unrecognized category label yields [].
+  if (!raw) return ['other']
+  const key = subKeyOf(raw, rules)
   return key ? [key] : []
 }
 function primaryPurposeOf(p) { return purposesOf(p)[0] || '' }
@@ -164,17 +184,52 @@ const GROUPS = (typeof CATEGORY_RULES !== 'undefined' && CATEGORY_RULES && Array
       q: typeof g.q === 'string' ? g.q : '',
     }))
   : []
-const SUB_TO_GROUP = Object.fromEntries(GROUPS.flatMap(g => g.subcategories.map(s => [s, g.key])))
+const SUB_TO_GROUP = Object.create(null)
+const GROUP_BY_KEY = Object.create(null)
+for (const g of GROUPS) {
+  for (const k of [g.key, g.zh, g.en]) {
+    const s = typeof k === 'string' ? k.trim().toLowerCase() : ''
+    if (s) GROUP_BY_KEY[s] = g.key
+  }
+  for (const s of g.subcategories) {
+    const k = typeof s === 'string' ? s.trim().toLowerCase() : ''
+    if (k) SUB_TO_GROUP[k] = g.key
+  }
+}
 // The group that owns `other` is the fallback for any unclassified plugin.
 const FALLBACK_GROUP = (() => {
   const g = GROUPS.find(x => x.subcategories.includes('other')) || GROUPS[GROUPS.length - 1]
   return g ? g.key : 'automation'
 })()
 function groupOfSubcategory(subKey) {
-  const k = typeof subKey === 'string' ? subKey.trim() : ''
+  const k = typeof subKey === 'string' ? subKey.trim().toLowerCase() : ''
   if (k && SUB_TO_GROUP[k]) return SUB_TO_GROUP[k]
-  if (k && GROUPS.some(g => g.key === k)) return k
+  if (k && GROUP_BY_KEY[k]) return GROUP_BY_KEY[k]
   return FALLBACK_GROUP
+}
+// Normalize a raw category (small-category key/zh/en label, or big-group
+// key/zh/en label) to a small-category key. '' means invalid / unmatched.
+function subKeyOf(raw, rules) {
+  const r = rules || (typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null)
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (!s || !r || !Array.isArray(r.categories)) return ''
+  const byLabel = Object.create(null)
+  for (const c of r.categories) {
+    if (!c || typeof c.key !== 'string' || !c.key.trim()) continue
+    const key = c.key.trim()
+    byLabel[key.toLowerCase()] = key
+    if (typeof c.zh === 'string' && c.zh.trim()) byLabel[c.zh.trim().toLowerCase()] = key
+    if (typeof c.en === 'string' && c.en.trim()) byLabel[c.en.trim().toLowerCase()] = key
+  }
+  if (byLabel[s]) return byLabel[s]
+  // A big-group key/label maps to that group's first small category, so
+  // groupOf({category:'ai'}) === groupOfSubcategory('ai') === 'ai'.
+  const gk = GROUP_BY_KEY[s]
+  if (gk) {
+    const g = GROUPS.find(x => x.key === gk)
+    return (g && g.subcategories[0]) || 'other'
+  }
+  return ''
 }
 // Resolve a plugin to its small-category key: explicit category (key or zh/en
 // label, including a big-group label) wins, otherwise semantic rules decide.
@@ -184,21 +239,7 @@ function subcategoryOf(p, rules) {
   if (!p || typeof p !== 'object' || !r || !Array.isArray(r.categories)) return 'other'
   const raw = classifyByRules(p, r)
   if (!raw) return 'other'
-  const byLabel = new Map()
-  for (const c of r.categories) {
-    if (!c || !c.key) continue
-    byLabel.set(c.key.toLowerCase(), c.key)
-    if (c.zh) byLabel.set(String(c.zh).toLowerCase(), c.key)
-    if (c.en) byLabel.set(String(c.en).toLowerCase(), c.key)
-  }
-  const lower = String(raw).toLowerCase()
-  if (byLabel.has(lower)) return byLabel.get(lower)
-  for (const g of GROUPS) {
-    if (String(g.zh || '').toLowerCase() === lower || String(g.en || '').toLowerCase() === lower) {
-      return g.subcategories[0] || 'other'
-    }
-  }
-  return 'other'
+  return subKeyOf(raw, r) || 'other'
 }
 function groupOf(p) {
   const rules = typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null
@@ -459,7 +500,11 @@ function readCache(storage, name, maxAgeMs) {
     if (!o || !Array.isArray(o.items)) return null
     // A missing / non-numeric timestamp must NOT disable expiry — otherwise a
     // corrupted cache lives forever. Drop entries whose shape would crash cards.
-    if (maxAgeMs && !(Number.isFinite(o.at) && (Date.now() - o.at) <= maxAgeMs)) return null
+    // A future timestamp (clock skew) must not bypass expiry either.
+    if (maxAgeMs) {
+      const now = Date.now()
+      if (!(Number.isFinite(o.at) && o.at <= now && now - o.at <= maxAgeMs)) return null
+    }
     return o.items.filter(p => p && typeof p === 'object' && typeof p.name === 'string' && p.name)
   } catch { return null }
 }

@@ -3,12 +3,14 @@
 //   bash deploy-bundle.sh [target-dir]   (default /opt/dsh-market)
 // If registry/verified.json exists locally and is valid, it is embedded as an
 // optional file and only installed when the server does not already have one.
-// Run from the plugin root:  node tools/build-deploy-bundle.mjs
+// Run from the plugin root:  node tools/build-deploy-bundle.mjs [--strict]
+// --strict  make invalid optional files (e.g. registry/verified.json) fatal
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const STRICT = process.argv.slice(2).includes('--strict')
 const srcDir = path.join(root, 'deploy-server')
 const pyFiles = ['server.py', 'refresh.py', 'translate.py', 'warmup.py']
 const files = [...pyFiles, 'categories.json']  // semantic taxonomy (single source of truth)
@@ -49,7 +51,9 @@ for (const name of optionalFiles) {
     if (count) console.log(`verified whitelist: ${count} entries from ${path.relative(root, src)}`)
     presentOptional.push(name)
   } catch (err) {
-    console.warn(`skipping invalid optional ${path.relative(root, src)}: ${err.message}`)
+    const message = `invalid optional ${path.relative(root, src)}: ${err.message}`
+    if (STRICT) throw new Error(message)
+    console.warn(`skipping ${message}`)
   }
 }
 

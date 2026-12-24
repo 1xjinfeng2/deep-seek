@@ -67,6 +67,61 @@ function matchingClose(src, open, openCh, closeCh) {
   return -1
 }
 
+// Locate the end of a scalar const initializer (which may span multiple lines
+// and may omit the terminating semicolon). Skips strings, template literals,
+// comments and regexes, and balances nested brackets/parens/braces so a ';'
+// inside a literal or nested expression never truncates the statement.
+// Returns the exclusive index of the last code token, or -1 if not found.
+function scalarStmtEnd(src, start) {
+  let quote = '', esc = false, lineComment = false, blockComment = false, regex = false, inClass = false
+  let prev = '', depth = 0, stmtEnd = -1
+  for (let i = start; i < src.length; i++) {
+    const ch = src[i], nx = src[i + 1]
+    if (lineComment) { if (ch === '\n') lineComment = false; else continue }
+    if (blockComment) { if (ch === '*' && nx === '/') { blockComment = false; i++ } continue }
+    if (quote) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === quote) quote = ''
+      stmtEnd = i + 1
+      continue
+    }
+    if (regex) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === '[') inClass = true
+      else if (ch === ']') inClass = false
+      else if (ch === '/' && !inClass) { regex = false; stmtEnd = i + 1 }
+      continue
+    }
+    if (ch === '/' && nx === '/') { lineComment = true; i++; continue }
+    if (ch === '/' && nx === '*') { blockComment = true; i++; continue }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; stmtEnd = i + 1; continue }
+    // A '/' starts a regex literal after an operator / keyword, not after a value.
+    if (ch === '/' && (/[=(,:!?&|;[{]/.test(prev) || /(?:^|[^A-Za-z0-9_$])(return|case|throw|typeof|in|of)$/.test(src.slice(Math.max(0, i - 12), i)))) {
+      regex = true; prev = '/'; continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') { depth++; prev = ch; continue }
+    if (ch === ')' || ch === ']' || ch === '}') { depth--; stmtEnd = i + 1; prev = ch; continue }
+    if (ch === ';' && depth === 0) return i + 1
+    if (ch === '\n') {
+      if (depth === 0 && stmtEnd >= 0) {
+        // ASI: a newline ends the statement unless the previous line ends with
+        // a continuation operator or the next line starts with one.
+        const tail = src.slice(start, stmtEnd).trimEnd().at(-1) || ''
+        const next = src.slice(i + 1).match(/^[ \t]*([^\s/])/)
+        const operatorAtEnd = '+-*/%&|^~!=<>?:,.'.includes(tail)
+        const continuesAtStart = Boolean(next) && '+-*/%&|^~!=<>?:,.'.includes(next[1])
+        if (!operatorAtEnd && !continuesAtStart) return stmtEnd
+      }
+      continue
+    }
+    if (depth === 0 && !/\s/.test(ch)) stmtEnd = i + 1
+    if (!/\s/.test(ch)) prev = ch
+  }
+  return stmtEnd
+}
+
 // --- 0. build info (version + UTC build time + git commit), injected into client ---
 const pkg = JSON.parse(read('package.json'))
 let gitCommit = ''
@@ -86,7 +141,7 @@ const trEntries = Object.entries(tr).map(([k, v]) => `  ${JSON.stringify(k)}: ${
 const BUILTIN_TR_DECL = `const BUILTIN_TR = {\n${trEntries}\n};`
 
 // --- 2. pure functions, stripped of ESM export ---
-const rawPure = read('src/pure.js')
+const rawPure = read('src/pure.js').replace(/\r\n/g, '\n')
 const exportBlock = rawPure.match(/export\s*\{([\s\S]*?)\}\s*;?/)
 if (!exportBlock) throw new Error('src/pure.js: export { ... } block not found')
 const EXPORT_NAMES = exportBlock[1].split(',').map(s => s.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean)
@@ -164,14 +219,22 @@ function removeConst(src, name, bracket) {
   const m = constDeclRe(name).exec(src)
   if (!m) throw new Error(`removeConst(${name}): NOT_FOUND in src/client.js`)
   if (!bracket) {
-    // m.index points at the leading newline captured by constDeclRe, so search
-    // for the line end strictly after the matched declaration prefix; keep the
-    // previous line's newline by deleting from lineStart (= m.index + 1).
+    // Multi-line aware: delete the scalar statement through stmtEnd. Only extend
+    // to the end of the line when the remainder is blank or a // comment, so a
+    // following statement on the same line (e.g. `const DAY = ...; otherStmt()`)
+    // is preserved.
+    // m.index points at the leading newline captured by constDeclRe (or 0 at BOF);
+    // keep the preceding line's newline by deleting from lineStart.
     const start = m.index + m[0].length
-    const end = src.indexOf('\n', start)
-    if (end < 0) throw new Error(`removeConst(${name}): no line end`)
-    const lineStart = m.index + 1
-    return src.slice(0, lineStart) + src.slice(end + 1)
+    const stmtEnd = scalarStmtEnd(src, start)
+    if (stmtEnd < 0) throw new Error(`removeConst(${name}): cannot locate scalar statement end`)
+    const lineStart = m.index === 0 ? 0 : m.index + 1
+    const lineEnd = src.indexOf('\n', stmtEnd)
+    const tailEnd = lineEnd < 0 ? src.length : lineEnd
+    const cutEnd = /^[ \t]*(?:\/\/.*)?$/.test(src.slice(stmtEnd, tailEnd))
+      ? (lineEnd < 0 ? src.length : lineEnd + 1)
+      : stmtEnd
+    return src.slice(0, lineStart) + src.slice(cutEnd)
   }
   const openCh = bracket
   const closeCh = bracket === '[' ? ']' : bracket === '{' ? '}' : ')'
@@ -233,8 +296,10 @@ try {
 }
 const report = [
   'dsh-my-market build report',
+  '  build time (UTC): ' + buildDate,
   '  translations: ' + Object.keys(tr).length + ' entries',
   '  pure funcs inlined: ' + PURE_INLINE.length + ' chars',
+  '  category taxonomy (deploy-server/categories.json): ' + categoryRules.groups.length + ' groups, ' + categoryRules.categories.length + ' categories',
   '  dedup: ' + removed.join(', '),
   '  syntax: node --check ok',
   '  output lib/client.js: ' + Buffer.byteLength(client, 'utf8') + ' bytes',

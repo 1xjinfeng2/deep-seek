@@ -8,7 +8,10 @@ deploy-server/translations_extra.json
 deploy-server/pending_translate.json
 deploy-server/missing_now.json
 deploy-server/.translations.lock
+deploy-server/.refresh.lock
 deploy-server/translations.corrupt-*.json
+deploy-server/catalog.snapshot-*.json
+deploy-server/*.tmp
 deploy-server/__pycache__/
 **/__pycache__/
 *.pyc
@@ -26,6 +29,7 @@ deploy-server/UPDATE_SERVER_SCRIPTS_SAFE.sh
 # 构建前备份 / 旧缓存 / 构建报告（非源码）
 lib/client.prebuild.js
 lib/client.js
+lib/client.js.check.mjs
 lib/i18n-cache.js
 tools/build-report.txt
 

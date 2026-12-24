@@ -7,17 +7,24 @@ from `package.json` (see `tools/build.mjs`).
 
 ## [0.3.0] - 2026-12-23
 
+> 发布状态：0.3.0 在 `release/0.3.0` 分支（尚未提 PR），GitHub Release 与 npm 尚未发布；`v0.3.0` tag 已推送但指向较早提交，后续会在合并后迁移 tag；发布后可通过官方插件管理器安装。下方 0.1.0 / 0.2.0 段落为对应版本的历史记录。
+
 ### Added
+- 两级发现分类（4 大组 + 11 小类）：分类体系由 `deploy-server/categories.json` 单一来源驱动，客户端与服务端共享；「全部插件」入口合并目录与 npm / 第三方索引的去重插件池，首页 / 发现 / 已安装多页全量归类，未命中语义规则的插件落入 `other` 兜底。
+- 语义单分类：客户端与服务端共用同一套加权语义分类规则，每个插件只归入一个语义小类，显式 `category` 优先，避免同一插件在不同页面出现多个分类。
+- 完整目录翻译：833 条中英译文（第二轮增补 418 条至 833 条，100% 覆盖目录描述与关键词），并能处理中英双语描述。
+- 详情返回交互修复：从详情页返回时恢复来源标签页与滚动位置，返回按钮保持吸顶。
 - verified 徽章：依据构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、服务器目录与可信仓库来源标记插件；verified 表示社区 / 维护者核验，并非官方认证。
 - 安装前安全审计：`my_market_install` 输出 safe / caution / high 分级、风险分与逐条发现，由用户确认后再安装。
 - 可选服务器 MCP 端点 `/mcp`：提供 JSON-RPC 检索能力、健康诊断与版本协商。
 - 面向 LLM 的静态文档：`llms.txt`（精简索引）、`llms-full.txt`（分段完整目录）与 `openapi.json`（接口描述）。
-- 分类键、用途标签与组合筛选：发现页按 `category` / `purpose` / `verifiedOnly` / 生命周期 / 关键词叠加过滤，已安装页支持搜索与 `dshOnly`；多维排序包含下载量、活跃热度、名称、更新时间（本地个人评分仅展示，不参与排序）。
+- 分类筛选与组合筛选：发现页按两级分类（4 大组 / 11 小类）、`verifiedOnly` / 生命周期 / 关键词叠加过滤，已安装页支持搜索与 `dshOnly`；`purpose` 为独立场景标签，不参与发现页筛选；多维排序包含下载量、活跃热度、名称、更新时间（本地个人评分仅展示，不参与排序）。
 - 本地个人评分、操作历史与诊断报告：评分与历史仅存浏览器 localStorage，评分仅本地展示、不参与排序；异常边界提供可复制的诊断信息。
 - 版本 pin 与回滚引导：安装步骤给出确切包名与版本，变更失败时引导 `dsh-undo-savepoint` 回退。
-- 社区登记与 CI：`registry/schema.json`（draft 2020-12）、`registry/verified.json`、与 11 个白名单 id 一一对应的 `registry/plugins/<id>/plugin.json` 清单、`tools/validate-registry.mjs` 与 `.github/workflows/validate-registry.yml`（PR / push 到 main 与手动触发，带 paths 过滤，以 Node 22 校验；需在分支保护中将 Validate Registry 设为必需检查才能阻止合并）；`registry/verified.json` 与 `registry/schema.json` 随 npm 包通过 `exports` 暴露。
+- 社区登记与 CI：`registry/schema.json`（draft 2020-12）、`registry/verified.json`、与 11 个白名单 id 一一对应的 `registry/plugins/<id>/plugin.json` 清单、`tools/validate-registry.mjs` 与 `.github/workflows/validate-registry.yml`（PR / push 到 main 与手动触发，带 paths 过滤，以 Node 22 校验；已启用 main protection（Active + Validate Registry））；`registry/verified.json` 与 `registry/schema.json` 随 npm 包通过 `exports` 暴露。
 
 ### Changed
+- 社区治理与校验同步两级分类：`registry/schema.json` 的 `category` 增加 11 小类 `enum` 并明确 `purpose` 为独立场景标签；`tools/validate-registry.mjs` 从 `deploy-server/categories.json` 读取小类键集合，校验清单 `category` 与 schema 约束一致，并对 `verified.json` 增加 `checkDangerousKeys` 与顶层字段白名单；工作流 `paths` 纳入 `deploy-server/categories.json` 并增加 `concurrency` 防重复运行。
 - 生命周期标记：明确区分活跃、deprecated 与 git 源等状态，不再把 git 源插件伪装成可更新；更新计划如实提示在官方插件管理器手动处理。
 - 增量刷新与快照：服务端目录按增量刷新并保留上一版快照，刷新失败时沿用旧数据，避免目录被清空。
 - `README.md` 全面更新：补齐 15 项能力、环境变量与信任边界、社区登记与贡献流程、FAQ（git 源、verified 含义、个人评分仅本地）及目录结构。

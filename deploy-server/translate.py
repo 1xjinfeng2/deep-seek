@@ -50,11 +50,23 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _EN_WORD_RE = re.compile(r"\b[A-Za-z]{2,}\b")
 _HTML_TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>")
 _TECH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:+\-]{1,40}$")
-# MyMemory / proxy error strings that are NOT translations.
-_ERROR_MARKERS = (
+# MyMemory / proxy error signatures that are NOT translations.
+# Bare words ("QUOTA", "LIMIT", "INVALID", "UNAVAILABLE") are deliberately
+# excluded: legitimate Chinese translations can contain plugin names such as
+# dsh-ustc-quota, and must never be treated as upstream errors.
+_UPSTREAM_SIGNATURES = (
     "MYMEMORY WARNING", "MYMEMORY ERROR", "MYMEMORY QUERY",
-    "QUOTA", "LIMIT", "TOO MANY REQUESTS", "RATE LIMIT",
-    "BAD REQUEST", "INVALID", "UNAVAILABLE", "API ERROR", "ERROR:",
+    "MYMEMORY QUOTA", "MYMEMORY LIMIT", "MYMEMORY DOWN",
+)
+_ERROR_MARKERS = _UPSTREAM_SIGNATURES + (
+    "QUOTA EXCEEDED", "QUOTA EXHAUSTED", "DAILY LIMIT",
+    "RATE LIMIT", "TOO MANY REQUESTS", "INVALID LANGUAGE PAIR",
+    "BAD REQUEST", "SERVICE UNAVAILABLE", "API ERROR",
+)
+# Bare error words count only at the start of a non-CJK line (upstream error
+# responses are plain ASCII English, not Chinese sentences with plugin names).
+_ERROR_LINE_RE = re.compile(
+    r"^\s*(?:MYMEMORY|QUOTA|LIMIT|RATE|INVALID|UNAVAILABLE|ERROR\b|ERROR:)"
 )
 
 _THREAD_LOCK = threading.RLock()
@@ -68,7 +80,7 @@ class CacheCorruptError(RuntimeError):
 
 
 def _acquire_fd(fd):
-    if hasattr(os, "fcntl") and hasattr(os.fcntl, "flock"):
+    if os.name != "nt":  # POSIX: fcntl is a standalone module, not an os attribute
         import fcntl
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     else:  # Windows fallback: msvcrt byte-range lock (released on process exit)
@@ -78,7 +90,7 @@ def _acquire_fd(fd):
 
 
 def _release_fd(fd):
-    if hasattr(os, "fcntl") and hasattr(os.fcntl, "flock"):
+    if os.name != "nt":
         import fcntl
         fcntl.flock(fd, fcntl.LOCK_UN)
     else:
@@ -328,13 +340,28 @@ def looks_english(s):
     return not _CJK_RE.search(s)
 
 
+def _is_error_text(out):
+    """Detect upstream error responses without rejecting legitimate CJK text."""
+    for line in out.splitlines():
+        upper = line.upper()
+        if any(marker in upper for marker in _UPSTREAM_SIGNATURES):
+            return True
+        if _CJK_RE.search(line):
+            # Chinese sentences may legitimately name plugins such as
+            # dsh-ustc-quota or dsh-rate-limit; skip generic error markers.
+            continue
+        if (any(marker in upper for marker in _ERROR_MARKERS)
+                or "ERROR:" in upper or _ERROR_LINE_RE.match(upper)):
+            return True
+    return False
+
+
 def _valid_cached_value(out):
     """Value-only sanity check for a cached translation (no source text needed)."""
     if not isinstance(out, str) or not out.strip():
         return False
     out = html.unescape(out).strip()
-    upper = out.upper()
-    if any(marker in upper for marker in _ERROR_MARKERS):
+    if _is_error_text(out):
         return False
     if _HTML_TAG_RE.search(out):
         return False

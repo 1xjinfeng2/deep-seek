@@ -18,7 +18,7 @@ node tools/smoke.mjs                       # Client 渲染冒烟
 node tools/validate-registry.mjs           # 社区登记清单校验
 ```
 
-注意 `lib/client.js` 由构建生成、不纳入 git 跟踪；clone 后需先执行 `node tools/build.mjs`，或直接安装 npm 包（`prepack` 会自动生成）。
+注意 `lib/client.js` 由构建生成、不纳入 git 跟踪；clone 后需先执行 `node tools/build.mjs`，或待 0.3.0 发布后通过官方插件管理器安装 npm 包（`prepack` 会自动生成）。0.3.0 在 `release/0.3.0` 分支（尚未提 PR），GitHub Release 与 npm 尚未发布；`v0.3.0` tag 已推送但指向较早提交，后续会在合并后迁移 tag。
 
 ## 提交代码 PR
 
@@ -32,14 +32,21 @@ node tools/validate-registry.mjs           # 社区登记清单校验
 社区白名单与清单在 `registry/`：
 
 - `registry/verified.json`：已核验的插件白名单与依据来源。
-- `registry/schema.json`：单条 `plugin.json` 的字段约束（禁止危险字段、URL 必须为无凭据的 https）。
+- `registry/schema.json`：单条 `plugin.json` 的字段约束（禁止危险字段、URL 必须为无凭据的 https，`category` 以 `enum` 限定为 11 小类键）。
+- `deploy-server/categories.json`：4 大组 + 11 小类分类体系的单一来源，也是合法 `category` 取值的依据。
 - `registry/plugins/<id>/plugin.json`：每个白名单条目必须有一条 `verified: true` 的清单，双向一致。
+
+`category` 的合法取值来自 `deploy-server/categories.json` 的 `categories[].key`（共 11 个小类）：
+`model`、`context`、`git`、`ui`、`browser`、`mcp`、`session`、`productivity`、`skill`、`chart`、`other`。
+这 11 个小类分别归属于 4 个大组（`groups[].subcategories`）：`ai`（model / mcp / skill）、
+`workspace`（context / session / git）、`experience`（ui / productivity / chart）、
+`automation`（browser / other）。`purpose` 为独立场景标签（kebab-case），仅作元数据标注，不参与发现页筛选。
 
 提交流程：
 
-1. 在 `registry/plugins/<id>/plugin.json` 新建清单，填写 `id`、`name`、`description`、`category`、`purpose`、`verified: true`、`verifiedBy`（核验依据）与 `repository`（https、无凭据）。
+1. 在 `registry/plugins/<id>/plugin.json` 新建清单，填写 `id`、`name`、`description`、`category`（须为上述 11 小类键之一）、`purpose`（独立场景标签）、`verified: true`、`verifiedBy`（核验依据）与 `repository`（https、无凭据）。
 2. 将 `<id>` 加入 `registry/verified.json` 的 `verified` 数组。
-3. 运行 `node tools/validate-registry.mjs` 确认通过。CI（`Validate Registry`）会在 PR 上自动执行同样的校验；需在仓库分支保护中将其设为必需检查才能阻止不合规合并。
+3. 运行 `node tools/validate-registry.mjs` 确认通过。CI（`Validate Registry`）会在 PR 上自动执行同样的校验，触发路径包含 `registry/**` 与 `deploy-server/categories.json`，并用 `concurrency` 防止同一分支重复运行；已启用 main protection（Active + Validate Registry）。
 
 `verified` 仅表示社区/维护者核验，**不是官方认证**；个人评分仅存本地，不代表社区评分。
 

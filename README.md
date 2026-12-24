@@ -23,8 +23,23 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 插件管理器中的三个标签页：
 
 - **首页**：按真实周下载量排序的热门 DSH 插件，支持下载量 / 活跃热度 / 名称 / 更新时间多维排序与收藏（个人评分仅本地展示，不参与排序）。
-- **发现**：按分类键与用途标签浏览，合并服务器目录与 npm / 第三方索引结果，支持 `verifiedOnly`、生命周期与关键词组合筛选及翻页。
+- **发现**：按「4 大组 + 11 小类」两级分类浏览，合并服务器目录与 npm / 第三方索引结果，支持 `verifiedOnly`、生命周期与关键词组合筛选及翻页。
 - **已安装**：列出当前 profile 的插件，支持关键词搜索、`dshOnly` 过滤、一键更新、批量卸载、启用 / 禁用；安装与更新结果如实显示 `application` 状态，失败时提示用 `dsh-undo-savepoint` 回退。
+
+### 发现页两级分类（4 大组 + 11 小类）
+
+分类体系以 `deploy-server/categories.json` 为单一来源，客户端与可选服务端共享同一套注入规则，发现页采用两级结构：
+
+| 大组 | 11 个小类键 |
+| --- | --- |
+| `ai`（AI 与模型） | `model`、`mcp`、`skill` |
+| `workspace`（工作区与会话） | `context`、`session`、`git` |
+| `experience`（界面与效率） | `ui`、`productivity`、`chart` |
+| `automation`（自动化与浏览） | `browser`、`other` |
+
+- 顶部提供 **全部插件** 入口，合并目录中 featured / groups / categories 与 npm / 第三方索引的去重插件池，按多页全量归类展示，而不是只显示精选子集。
+- 每个插件只归入一个语义小类：显式 `category` 优先，其余由客户端与服务端一致的加权语义规则判定；未命中任何规则时落入 `other` 兜底，不会被丢弃。
+- 登记清单里的 `purpose` 是独立场景标签，仅作元数据标注，不参与发现页筛选；发现页筛选使用两级分类、`verifiedOnly`、生命周期与关键词。
 
 ### 本轮新增能力（15 项）
 
@@ -34,9 +49,9 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 4. **`llms.txt`**：面向 LLM 的精简目录索引入口，描述可用端点与用途。
 5. **`llms-full.txt`**：面向 LLM 的分段完整目录文本，便于上下文检索与引用。
 6. **`openapi.json`**：可选服务器的 OpenAPI 描述，便于自动生成客户端与接口文档。
-7. **分类键与用途标签**：`context` / `mcp` / `browser` / `ui` 等为发现页分类键（`category`），另有 `purpose` 用途标签用于按场景筛选。
+7. **两级分类与用途标签**：发现页为 4 大组 + 11 小类（`model` / `context` / `git` / `ui` / `browser` / `mcp` / `session` / `productivity` / `skill` / `chart` / `other`），含「全部插件」入口、多页全量归类与 `other` 兜底；`purpose` 为独立场景标签，不参与发现页筛选。
 8. **多维排序**：下载量、活跃热度、名称、更新时间；本地个人评分仅展示，不参与排序。
-9. **组合筛选**：发现页支持分类、用途标签、`verifiedOnly`、生命周期与关键词叠加过滤；已安装页支持搜索与 `dshOnly` 过滤。
+9. **组合筛选**：发现页支持两级分类、`verifiedOnly`、生命周期与关键词叠加过滤；已安装页支持搜索与 `dshOnly` 过滤。
 10. **本地个人评分**：给插件打星并仅本地展示（不参与排序），保存在浏览器 localStorage，不上传。
 11. **操作历史**：面板记录安装 / 更新 / 卸载 / 启用等操作结果与时间，便于回溯。
 12. **诊断报告**：异常边界提供「复制诊断信息」，包含错误分类、来源与上下文，便于反馈问题。
@@ -44,13 +59,13 @@ GitHub API、npm 搜索），不需要 `npx` / `npm` / `uvx`。可选的自建�
 14. **生命周期标记**：区分活跃、废弃 / deprecated、git 源等状态，不把不可更新的插件伪装成可更新。
 15. **增量刷新与快照**：服务端目录按增量刷新并保留上一版快照，刷新失败时回退旧数据，避免目录被清空。
 
-其他内置能力：225 条中英译文（打包时注入，展示不依赖外部翻译服务）、本地缓存兜底（30 分钟 TTL，
+其他内置能力：833 条中英译文（第二轮增补 418 条至 833 条，100% 覆盖目录描述；打包时注入，展示不依赖外部翻译服务）、本地缓存兜底（30 分钟 TTL，
 断网或弱网时先显示缓存再后台刷新）、catalog schema 校验（缺字段不会静默丢失）、
 git 源插件在更新计划中如实标注需在官方插件管理器手动更新。
 
 ## 安装
 
-在对话中说「帮我装 dsh-my-market」并确认，或用插件管理器从市场索引安装。
+在对话中说「帮我装 dsh-my-market」并确认，或用插件管理器从市场索引安装（0.3.0 发布后）。
 本地开发可直接把本目录作为 bundle 安装：
 
 ```
@@ -59,8 +74,10 @@ plugin_manager install_bundle  target=<本目录绝对路径>
 
 安装会修改 profile 与锁文件；配置已由 `dsh-undo-savepoint` 自动快照，改错了随时可撤销 / 回退。
 
+**当前发布状态**：0.3.0 在 `release/0.3.0` 分支（尚未提 PR），GitHub Release 与 npm 尚未发布；`v0.3.0` tag 已推送但指向较早提交，后续会在合并后迁移 tag；发布后可通过官方插件管理器安装。
+
 **git clone 后的构建前提**：`lib/client.js` 被 `.gitignore` 忽略，仓库里没有该产物。
-clone 后需先在仓库根目录执行 `node tools/build.mjs` 生成，或直接安装 npm 包
+clone 后需先在仓库根目录执行 `node tools/build.mjs` 生成；发布后也可通过官方插件管理器安装 npm 包
 （`prepack` 会在打包时自动生成产物）。注意 `npm install <git-url>` 不会触发 `prepack`，
 同样需要先手动构建。
 
@@ -130,22 +147,23 @@ node tools/build-deploy-bundle.mjs   # 仅仓库源码可用，npm 发布包不�
 
 `registry/` 是社区维护的声明式插件登记目录，**只含元数据，不执行任何脚本或安装逻辑**：
 
-- `registry/schema.json`：JSON Schema（draft 2020-12），定义单个登记清单字段与 `additionalProperties: false`；`repository` / `homepage` 必须为不含凭据与控制字符且含合法主机名的 `https://` URL；URL 语义以 `tools/validate-registry.mjs` 的 `checkHttpsUrl` 为准，`verified=true` 时 `verifiedBy` 必填且不得为空白。
-- `registry/verified.json`：已核验插件白名单（`version` / `updatedAt` / `sources` / `verified`），随 npm 包通过 `exports` 暴露，是社区登记与 CI 校验的双向一致性来源；**Web 面板不在运行时读取该文件**。
+- `registry/schema.json`：JSON Schema（draft 2020-12），定义单个登记清单字段与 `additionalProperties: false`；`category` 以 `enum` 限定为 `deploy-server/categories.json` 的 11 个小类键；`repository` / `homepage` 必须为不含凭据与控制字符且含合法主机名的 `https://` URL；URL 语义以 `tools/validate-registry.mjs` 的 `checkHttpsUrl` 为准，`verified=true` 时 `verifiedBy` 必填且不得为空白。
+- `registry/verified.json`：已核验插件白名单，只允许 `version` / `updatedAt` / `sources` / `verified` 四个顶层字段，随 npm 包通过 `exports` 暴露，是社区登记与 CI 校验的双向一致性来源；**Web 面板不在运行时读取该文件**。
+- `deploy-server/categories.json`：4 大组与 11 小类分类体系的单一来源；`tools/validate-registry.mjs` 从这里读取合法小类键集合，校验每个 `plugin.json` 的 `category` 及 schema 的 `category.enum` 一致。
 - `registry/plugins/<id>/plugin.json`：每个插件一个登记清单；当前 11 个白名单 id 均有对应清单，目录名须与 `id` 一致。校验要求「白名单 ⇔ `verified=true` 清单」双向一致，并禁止符号链接（含 junction）与空目录。
 
 **面板 verified 来源**：Web 面板使用构建期内置的同名精选清单（与 `registry/verified.json` 同步维护）、可选服务器的目录数据以及可信仓库来源显示 verified 徽章，不会在运行时读取 `registry/`。Host 工具 `my_market_detail` 不返回 verified 字段，verified 是 Client 面板能力。
 
-`plugin.json` 字段：`id`（npm 包名）、`name`、`description`、`category`、`purpose`（用途标签）、
+`plugin.json` 字段：`id`（npm 包名）、`name`、`description`、`category`（11 小类键之一）、`purpose`（独立场景标签，不参与发现页筛选）、
 `verified`（bool）、`verifiedBy`（谁 / 什么依据，`verified=true` 时必填）、`repository`、`homepage`、
 `tags`、`addedAt`（`YYYY-MM-DD`）、`maintainers`。禁止 `scripts`、`install`、`command` 等额外危险字段。
 
 提交新插件的 PR 流程：
 
-1. 在 `registry/plugins/<npm包名>/plugin.json` 新建清单，按 `registry/schema.json` 填写；目录名须与 `id` 一致。
+1. 在 `registry/plugins/<npm包名>/plugin.json` 新建清单，按 `registry/schema.json` 填写；`category` 须取自 `deploy-server/categories.json` 的 11 个小类键之一；目录名须与 `id` 一致。
 2. 如需 verified 徽章，附带可复核的来源 / 核验依据，并把 `id` 同步加入 `registry/verified.json` 的 `verified` 数组；白名单中每个 id 都必须有 `verified=true` 的对应清单，`verified=false` 的条目不得出现在该数组中。
 3. 本地先运行 `node tools/validate-registry.mjs`（`--json` 查看汇总，`--help` 查看用法，未知参数会报错退出）。
-4. 发起 PR：`.github/workflows/validate-registry.yml` 在 PR、push 到 `main` 与手动触发时以 Node 22 执行同一校验，并通过 `paths` 过滤仅在 registry、校验脚本、工作流与 `package.json` 变更时触发。要落实「不通过不能合并」，需在仓库分支保护设置中把 **Validate Registry** 设为必需检查，仅配置工作流并不会阻止合并。
+4. 发起 PR：`.github/workflows/validate-registry.yml` 在 PR、push 到 `main` 与手动触发时以 Node 22 执行同一校验，通过 `paths` 过滤仅在 registry、`deploy-server/categories.json`、校验脚本、工作流与 `package.json` 变更时触发，并用 `concurrency` 防止同一分支重复运行。已启用 main protection（Active + Validate Registry）。
 
 verified 仅表示社区 / 维护者核验过来源与元数据，**不是 DSH 官方认证或安全背书**；安装前仍请阅读安全审计结果并自行判断。
 
@@ -166,7 +184,8 @@ verified 仅表示社区 / 维护者核验过来源与元数据，**不是 DSH �
 - **我打的星标 / 个人评分会同步给别人吗？** 不会。收藏与个人评分只保存在当前浏览器的 localStorage，
    评分仅本地展示、不参与排序，仅本机可见，不上传服务器，也不写入 `registry/`。
 - **社区 PR 校验失败怎么排查？** 本地运行 `node tools/validate-registry.mjs`，按提示检查 `id` 与目录名一致、
-   `verified` 与白名单双向一致、URL 为不含凭据 / 控制字符且含合法主机名的 `https://`、
+   `category` 为 `deploy-server/categories.json` 定义的 11 小类键之一、`verified` 与白名单双向一致、
+   `verified.json` 只含允许的顶层字段、URL 为不含凭据 / 控制字符且含合法主机名的 `https://`、
    没有危险字段（如 `scripts` / `install` / `command` / `url`），以及没有符号链接或空目录。
 
 ## 隐私
@@ -175,7 +194,7 @@ verified 仅表示社区 / 维护者核验过来源与元数据，**不是 DSH �
 或你自行配置的索引源 / 自建服务器；服务器地址与索引源默认留空且完全可配置。
 收藏、个人评分、操作历史、缓存与服务器配置只存在浏览器 localStorage 中。
 
-**翻译例外**：中文界面优先使用内置 225 条译文；当英文描述未命中内置译文时，
+**翻译例外**：中文界面优先使用内置 833 条译文；当英文描述未命中内置译文时，
 该英文文本会发往你自配的服务器 `/translate`，若未配置服务器或翻译失败，则发往公共
 MyMemory 翻译服务（`api.mymemory.translated.net`）。如果自建服务器的 `/translate`
 启用，服务端在 MyMemory 失败时还会回退到 Google 非官方翻译端点
@@ -200,7 +219,8 @@ dsh-my-market/
 ├── lib/client.js         # Client 入口：构建产物
 ├── src/client.js         # Client 源码
 ├── src/pure.js           # 纯函数单一来源
-├── i18n/translations.json# 225 条译文数据
+├── i18n/translations.json# 833 条译文数据
+├── deploy-server/categories.json # 4 大组 + 11 小类分类体系单一来源
 ├── registry/             # 社区登记：schema.json、verified.json、plugins/*/plugin.json
 ├── tools/                # 构建器、单测、部署打包器、validate-registry.mjs
 ├── .github/workflows/    # PR / push 时的社区清单校验 CI

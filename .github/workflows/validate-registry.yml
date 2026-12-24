@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'registry/**'
+      - 'deploy-server/categories.json'
       - 'tools/validate-registry.mjs'
       - '.github/workflows/validate-registry.yml'
       - 'package.json'
@@ -13,12 +14,17 @@ on:
       - main
     paths:
       - 'registry/**'
+      - 'deploy-server/categories.json'
       - 'tools/validate-registry.mjs'
       - '.github/workflows/validate-registry.yml'
       - 'package.json'
 
 permissions:
   contents: read
+
+concurrency:
+  group: validate-registry-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   validate-registry:

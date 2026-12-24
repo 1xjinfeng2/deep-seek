@@ -37,12 +37,13 @@
     },
     "category": {
       "type": "string",
-      "description": "发现页分类键，例如 context / productivity / mcp / ui / browser。",
-      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+      "description": "发现页两级分类的 11 个小类键之一，合法取值以 deploy-server/categories.json 的 categories[].key 为准（model / context / git / ui / browser / mcp / session / productivity / skill / chart / other）；4 个大组由该文件 groups[].subcategories 派生。",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+      "enum": ["model", "context", "git", "ui", "browser", "mcp", "session", "productivity", "skill", "chart", "other"]
     },
     "purpose": {
       "type": "string",
-      "description": "用途标签（kebab-case），用于按场景筛选。",
+      "description": "独立场景标签（kebab-case），仅作登记元数据标注，不参与发现页分类筛选；发现页筛选使用 category（11 小类）与由 deploy-server/categories.json 注入的语义分类规则。",
       "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
     },
     "verified": {

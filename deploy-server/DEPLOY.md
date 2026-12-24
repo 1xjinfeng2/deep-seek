@@ -28,8 +28,8 @@ node tools/build-deploy-bundle.mjs
 bash deploy-bundle.sh <SERVER_DIR>
 ```
 
-脚本会把 4 个 Python 文件（以及从 `registry/verified.json` 读取、通过校验时附带的
-可选 `verified.json.new`）解包到临时目录、`py_compile` 全部通过后逐文件原子替换目标文件，
+脚本会把 4 个 Python 文件与 `categories.json`（以及从 `registry/verified.json` 读取、
+通过校验时附带的可选 `verified.json.new`）解包到临时目录、`py_compile` 全部通过后逐文件原子替换目标文件，
 随后刷新一次目录并打印结果。之后仍按下方步骤配置 systemd 常驻与定时任务。
 `deploy-bundle.sh` 是生成物，修改服务端逻辑请改 `deploy-server/*.py` 后重新生成。
 
@@ -66,14 +66,16 @@ systemctl daemon-reload
 systemctl enable --now dsh-market
 systemctl status dsh-market --no-pager
 
-# 3. 定时刷新目录数据 + 预热翻译缓存
+# 3. 定时刷新目录数据 + 预热翻译缓存（幂等：先 grep -Fq 去重再追加，可重复执行）
+#    flock -n 防止上一轮刷新未结束时叠加执行（refresh.py 内部另有 .refresh.lock 非阻塞锁）
 #    WARM_MAX 控制每次预热的新增条数（默认 70，可按上游免费配额调整）
+CRON_REFRESH='0 * * * * flock -n /var/lock/dsh-market-refresh.lock -c "cd <SERVER_DIR> && <PYTHON_BIN> refresh.py >> /var/log/dsh-market-refresh.log 2>&1"'
+# 若希望每小时刷新时减少 npm 429，可把上面的 refresh.py 改为 refresh.py --incremental
+# （距上次推送 <1 小时则复用旧条目），同样用 flock -n 包裹。
+CRON_WARMUP='20 * * * * cd <SERVER_DIR> && WARM_MAX=70 <PYTHON_BIN> warmup.py >> /var/log/dsh-market-warmup.log 2>&1'
 (
-  crontab -l 2>/dev/null
-  echo "0 * * * * cd <SERVER_DIR> && <PYTHON_BIN> refresh.py >> /var/log/dsh-market-refresh.log 2>&1"
-  # 若希望每小时刷新时减少 npm 429，可改用 --incremental（距上次推送 <1 小时则复用旧条目）：
-  # echo "0 * * * * cd <SERVER_DIR> && <PYTHON_BIN> refresh.py --incremental >> /var/log/dsh-market-refresh.log 2>&1"
-  echo "20 * * * * cd <SERVER_DIR> && WARM_MAX=70 <PYTHON_BIN> warmup.py >> /var/log/dsh-market-warmup.log 2>&1"
+  crontab -l 2>/dev/null | grep -Fq "$CRON_REFRESH" || echo "$CRON_REFRESH"
+  crontab -l 2>/dev/null | grep -Fq "$CRON_WARMUP" || echo "$CRON_WARMUP"
 ) | crontab -
 ```
 
@@ -111,9 +113,9 @@ systemctl status dsh-market --no-pager
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| `search_plugins` | `query`（可选，空格分词全部匹配名称/描述/关键词/分类）、`limit`（默认 20，1–100）、`category`（分类 key 或中英文标签）、`verified_only`（默认 false） | `{query, total, count, plugins}` |
+| `search_plugins` | `query`（可选，空格分词全部匹配名称/描述/关键词/分类）、`limit`（默认 20，1–100）、`category`（小类 key/中英文标签，或大分类 key/中英文标签如 `ai`/`workspace`）、`verified_only`（默认 false） | `{query, total, count, plugins}` |
 | `get_plugin` | `name`（必填，包名，大小写不敏感） | 单个插件完整详情（含 `verified`、`curated`、`rating` 等字段）；未找到返回 `-32602` |
-| `get_stats` | 无 | `{featured, categories, updatedAt, pushed_at, verified, stale, staleItems, catalogStale, sources}` |
+| `get_stats` | 无 | `{featured, categories, groups, groupItems, updatedAt, pushed_at, verified, stale, staleItems, catalogStale, sources}` |
 
 ```bash
 # initialize
@@ -186,7 +188,15 @@ curl -i http://127.0.0.1:<PORT>/mcp
   （`entry["category"] = "other"`），确保扫描到的每个 DSH 插件都有归属、绝不丢弃。
 - **groups 聚合与自检**：`groups` 从最终 `categories`（含 upsert 保留的人工字段、
   `verified` 与 stale 条目）聚合；`--incremental` 跳过分支同样从旧 `categories` 重建 `groups`。
-  刷新日志在 `groups` 缺失或为空时告警，并打印每个大分类与每个小类的条目数便于核对。
+  刷新日志在 `groups` 缺失或为空、`groups[].subcategories` / `groups[].items` 与 11 小类
+  覆盖不一致、`other` 占比过高（≥90%）或非空小类 ≤1 时告警，并打印每个大分类与每个小类的条目数便于核对。
+  `categories.json` 缺失或损坏时，默认优先读取脚本同目录的 `categories.json`，回退到
+  `catalog.json` 同目录并强告警；两者都不可用时内置与 `categories.json` 同源的完整
+  `strong`/`mid` 词表继续分类，绝不退化为空词表。若仍检测到几乎全部插件塌缩到 `other`，
+  则沿用旧 `catalog.json` 的小类归属，绝不写出全 `other` 目录。
+- **人工字段跨类保留**：分桶前按 `name`（去空格、小写）从全部旧 `categories[].items` 与
+  `featured` 建立 `verified`/`curated`/`rating`/`pinned`/`manual`/`notes`/`tags`/`community`
+  全局索引并回填到新小类条目；`groups` 同名去重时也合并人工字段而非二选一。
 
 ```bash
 # 默认：全量抓取 + upsert-only 合并（保留已有条目与人工字段，不删除）
@@ -201,6 +211,9 @@ curl -i http://127.0.0.1:<PORT>/mcp
 # 只校验不写任何文件（不写 catalog、不轮转快照）
 <PYTHON_BIN> refresh.py --dry-run
 ```
+
+`refresh.py` 入口通过 `.refresh.lock` 非阻塞跨进程锁（POSIX `fcntl.flock` /
+Windows `msvcrt`）防止并发刷新：锁被占用时直接跳过本轮并打印提示，不等待也不叠加写盘。
 
 每次成功写入前，旧 `catalog.json` 会被复制为 `catalog.snapshot-<N>.json`（`<N>` 递增），
 只保留最近 3 份；目录文件损坏或写入失败时可用最新快照回退：
@@ -226,7 +239,7 @@ cp "$(ls -1 <SERVER_DIR>/catalog.snapshot-*.json | sort -V | tail -n 1)" <SERVER
 | `MARKET_TRANSLATE_RATE` | `30` | `/translate` 单 IP 每分钟滑动窗口上限，超限返回 429 并带 `Retry-After`；`0` 表示关闭限流；`/health`、`/catalog.json` 不限 |
 | `MARKET_CATALOG` | `<SERVER_DIR>/catalog.json` | 目录 JSON 路径；快照与默认 `verified.json` 位于同目录 |
 | `MARKET_VERIFIED` | `<catalog 所在目录>/verified.json` | 人工/社区 verified 名单路径 |
-| `MARKET_CATEGORIES` | `<catalog 所在目录>/categories.json` | 两层分类规则（`groups` + `categories` + `threshold`/`weights`）路径 |
+| `MARKET_CATEGORIES` | `<SERVER_DIR>/categories.json` | 两层分类规则（`groups` + `categories` + `threshold`/`weights`）路径；默认优先脚本所在目录，缺失时回退 `<catalog 所在目录>/categories.json` 并强告警，内置完整词表兜底 |
 | `MARKET_MAX_PAGES` | `4` | `refresh.py` 搜索分页上限（1–20，每页 250 条，默认最多 1000 条；超出自动钳制） |
 | `REFRESH_TIMEOUT` | `180` | 单轮刷新总时限（秒），超时后停止后续分页/分段并沿用旧数据 |
 | `NPM_SEARCH_MIRRORS` | npm 官方 + npmmirror | 逗号分隔的 npm 搜索镜像地址，仅接受不含凭据的 `https://`（含用户名/密码、控制字符或非法主机名的条目告警并跳过），无需改源码 |
@@ -255,6 +268,14 @@ systemctl daemon-reload && systemctl restart dsh-market
 `server.py` 与 `warmup.py` 通过 `.translations.lock` 跨进程互斥，避免并发写丢数据；
 锁文件只在同一 inode 上等待，不删除/重建锁文件，避免 POSIX 上陈旧锁处理导致的 inode 分叉与互斥失效；
 若缓存文件损坏，会自动备份为 `translations.corrupt-*.json` 并中止本次写入，不会用空缓存覆盖。
+
+### 一次性合并遗留文件（可清理）
+
+`<SERVER_DIR>` 下的 `extra.b64`、`translations_extra.json`、`pending_translate.json`、
+`missing_now.json` 以及 `MERGE_*.sh` 均为早期一次性合并翻译缓存的遗留文件；
+运行期（`server.py` / `refresh.py` / `warmup.py`）**不引用**它们，可安全清理。
+`MERGE_*.sh` 已统一加 `# DEPRECATED` 与 `exit 1` 防止误执行：这些脚本直接覆写
+`translations.json`，绕过 `.translations.lock` 跨进程锁与原子写，有损坏缓存的风险。
 
 ## 验证
 

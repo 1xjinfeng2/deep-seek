@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import vm from 'node:vm'
 
 // CATEGORY_RULES is injected into the bundle at build time; set it before
 // importing pure.js so GROUPS / PURPOSES are derived from the real taxonomy.
@@ -13,6 +14,7 @@ const {
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
   classifyByRules, GROUPS, FALLBACK_GROUP, groupOfSubcategory, subcategoryOf, groupOf,
+  purposesOf, primaryPurposeOf, purposeLabel, filterDiscover, PURPOSES,
 } = await import('../src/pure.js')
 
 // Derive contract from src/pure.js's export list so new helpers are covered automatically.
@@ -21,6 +23,7 @@ const PURE_EXPORT_BLOCK = PURE_SRC.match(/export\s*\{([\s\S]*?)\}\s*;?/)[1]
 const PURE_FUNCTIONS = PURE_EXPORT_BLOCK.split(',')
   .map(s => s.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean)
   .filter(name => new RegExp('(^|\\n)[ \\t]*function\\s+' + name + '\\s*\\(', 'g').test(PURE_SRC))
+const CLIENT_SRC = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
 
 test('versionNewer: numeric compare, +build metadata, same-core prerelease, v prefix', () => {
   assert.equal(versionNewer('1.22.5', '1.21.1'), true)
@@ -38,8 +41,23 @@ test('versionNewer: numeric compare, +build metadata, same-core prerelease, v pr
   assert.equal(versionNewer('1.0.1+build-1', '1.0.0'), true)
   // stable release supersedes a prerelease of the same numeric version
   assert.equal(versionNewer('0.3.0', '0.3.0-rc.1'), true)
-  assert.equal(versionNewer('0.3.0-rc.2', '0.3.0-rc.1'), false)
+  assert.equal(versionNewer('0.3.0-rc.2', '0.3.0-rc.1'), true, 'semver: rc.2 > rc.1')
   assert.equal(versionNewer('0.3.0-rc.1', '0.3.0'), false)
+})
+
+test('versionNewer: semver prerelease identifier precedence', () => {
+  assert.equal(versionNewer('1.0.0-rc.10', '1.0.0-rc.2'), true, 'numeric prerelease identifiers compare numerically')
+  assert.equal(versionNewer('1.0.0-rc.2', '1.0.0-rc.10'), false)
+  assert.equal(versionNewer('1.0.0-beta', '1.0.0-alpha'), true, 'alphanumeric identifiers compare lexicographically')
+  assert.equal(versionNewer('1.0.0-alpha', '1.0.0-beta'), false)
+  assert.equal(versionNewer('1.0.0-rc.1', '1.0.0'), false, 'same-core prerelease -> stable is newer')
+  assert.equal(versionNewer('1.0.0', '1.0.0-rc.1'), true)
+  assert.equal(versionNewer('1.0.0-rc.1', '1.0.0-rc.1'), false)
+  assert.equal(versionNewer('1.0.0-alpha.1', '1.0.0-alpha.beta'), true, 'numeric < non-numeric')
+  assert.equal(versionNewer('1.0.0-alpha.beta', '1.0.0-alpha.1'), false)
+  assert.equal(versionNewer('1.0.0-rc', '1.0.0-rc.1'), false, 'more prerelease fields win')
+  assert.equal(versionNewer('1.0.0-rc.1', '1.0.0-rc'), true)
+  assert.equal(versionNewer('1.0.0-rc.2+build-9', '1.0.0-rc.10+build-1'), false, '+build ignored')
 })
 
 test('isPrereleaseVersion: hyphen before +build only', () => {
@@ -203,6 +221,16 @@ test('writeCache: caps entries at 200', () => {
   assert.equal(cached[199].name, 'p199')
 })
 
+test('readCache: future timestamp (clock skew) must not bypass expiry', () => {
+  const store = new Map()
+  const LS = { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, v) }
+  store.set(cacheKey('home'), JSON.stringify({ at: Date.now() + 60000, items: [{ name: 'future' }] }))
+  assert.equal(readCache(LS, 'home', 60000), null, 'future at must be rejected')
+  store.set(cacheKey('home'), JSON.stringify({ at: Date.now() + 86400000, items: [{ name: 'future' }] }))
+  assert.equal(readCache(LS, 'home', 60000), null, 'distant future at must be rejected')
+  assert.equal(readCache(LS, 'home')[0].name, 'future', 'no maxAgeMs keeps expiry disabled')
+})
+
 test('validateCatalog: non-array, empty key, keywords warning', () => {
   const good = {
     featured: [{ name: 'a', avatar: 'x', keywords: ['dsh'] }],
@@ -268,12 +296,7 @@ test('build artifact contract: lib/client.js defines each pure function exactly 
   const code = fs.readFileSync(file, 'utf8')
   const inlined = code.match(/=== inlined pure\.js[\s\S]*?=== end pure\.js ===/)
   assert.ok(inlined, 'lib/client.js missing inlined pure.js block')
-  // A pre-groups build is pending tools/build.mjs; verify its inlined functions
-  // now and enforce the full PURE_FUNCTIONS set once rebuilt with groups.
-  const inlinedNames = PURE_FUNCTIONS.filter(name =>
-    new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'm').test(inlined[0]))
-  const isCurrentBuild = /"groups"\s*:\s*\[/.test(code)
-  for (const name of (isCurrentBuild ? PURE_FUNCTIONS : inlinedNames)) {
+  for (const name of PURE_FUNCTIONS) {
     const re = new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'gm')
     assert.equal((code.match(re) || []).length, 1, `lib/client.js must define function ${name} exactly once`)
   }
@@ -281,6 +304,9 @@ test('build artifact contract: lib/client.js defines each pure function exactly 
   assert.ok(code.includes('__BUILD_INFO__'), 'build info injected')
   assert.ok(code.includes('=== inlined pure.js'), 'pure.js inlined')
   assert.ok(code.includes('const CATEGORY_RULES ='), 'shared category taxonomy injected')
+  const rulesDecl = code.match(/^[ \t]*const CATEGORY_RULES = (.+);$/m)
+  assert.ok(rulesDecl, 'CATEGORY_RULES declaration missing')
+  assert.deepEqual(JSON.parse(rulesDecl[1]), RULES, 'CATEGORY_RULES must deep-equal deploy-server/categories.json')
 })
 
 test('two-level groups: GROUPS, groupOfSubcategory, subcategoryOf, groupOf and other fallback', () => {
@@ -348,4 +374,187 @@ test('category classification: semantic rules avoid npm keyword-search misclassi
   for (const [item, expected] of cases) {
     assert.equal(classifyByRules(item, RULES), expected, `${item.name} -> ${expected || 'unclassified'}`)
   }
+})
+
+test('H1 purposesOf: real catalog zh/en labels normalize to small keys, invalid -> [], filterDiscover agrees', () => {
+  const realCatalog = JSON.parse(fs.readFileSync(new URL('../deploy-server/catalog.json', import.meta.url), 'utf8'))
+  const byName = new Map()
+  for (const c of realCatalog.categories) for (const p of (c.items || [])) byName.set(p.name, p)
+  const mnemon = byName.get('dsh-mnemon')
+  assert.equal(mnemon.category, '上下文与记忆')
+  assert.deepEqual(purposesOf(mnemon), ['context'])
+  assert.equal(primaryPurposeOf(mnemon), 'context')
+  assert.equal(purposeLabel(primaryPurposeOf(mnemon), false), '上下文与记忆')
+  assert.equal(purposeLabel(primaryPurposeOf(mnemon), true), 'Context & memory')
+  assert.equal(subcategoryOf(mnemon), 'context')
+  // Unclassified fallback is a valid purpose with a non-empty label (dshmarket -> other).
+  assert.equal(subcategoryOf({ name: 'dshmarket', description: 'Visual plugin market inside DeepSeek Harness' }), 'other')
+  assert.deepEqual(purposesOf({ name: 'dshmarket', category: '' }), ['other'])
+  assert.equal(purposeLabel('other', false), '其他插件')
+  // English / key labels also normalize; invalid category yields [] (no blank pill).
+  assert.deepEqual(purposesOf({ name: 'x', category: 'Models & tokens' }), ['model'])
+  assert.deepEqual(purposesOf({ name: 'x', category: ' CONTEXT ' }), ['context'])
+  assert.deepEqual(purposesOf({ name: 'x', category: 'unknown-category' }), [])
+  assert.deepEqual(purposesOf(null), [])
+  assert.equal(purposeLabel(primaryPurposeOf({ name: 'x', category: 'unknown-category' }), false), '')
+  // filterDiscover uses the same primary purpose as the card pill.
+  const items = [
+    { name: 'a', category: '上下文与记忆' },
+    { name: 'b', category: 'MCP 与连接' },
+    { name: 'c', category: '' },
+  ]
+  assert.deepEqual(filterDiscover(items, { purposes: ['context'] }).map(x => x.name), ['a'])
+  assert.deepEqual(filterDiscover(items, { purposes: ['mcp'] }).map(x => x.name), ['b'])
+  assert.deepEqual(filterDiscover(items, { purposes: ['other'] }).map(x => x.name), ['c'])
+  // Card & DetailView guard pill rendering on a non-empty label.
+  assert.ok((CLIENT_SRC.match(/pkLabel && h\('span', \{ className: 'dsmm-pill', title: t\.purposeBadge \}, pkLabel\)/g) || []).length === 2,
+    'PluginCard and DetailView must both guard purpose pill on non-empty label')
+})
+
+test('M3 big-group key/label normalization: groupOf agrees with groupOfSubcategory', () => {
+  for (const g of GROUPS) {
+    assert.equal(groupOfSubcategory(g.key), g.key)
+    for (const raw of [g.key, g.zh, g.en, ' ' + g.key.toUpperCase() + ' ']) {
+      const p = { name: 'x', category: raw }
+      assert.equal(groupOf(p), groupOfSubcategory(raw), `groupOf({category:${raw}})`)
+      assert.equal(groupOf(p), groupOfSubcategory(subcategoryOf(p)), `subcategoryOf(${raw})`)
+    }
+  }
+  // L1: prototype keys must not collide with null-prototype maps.
+  assert.equal(groupOfSubcategory('constructor'), FALLBACK_GROUP)
+  assert.equal(groupOf({ name: 'x', category: 'toString' }), FALLBACK_GROUP)
+  assert.equal(subcategoryOf({ name: 'x', category: '__proto__' }), 'other')
+  assert.deepEqual(purposesOf({ name: 'x', category: 'constructor' }), [])
+})
+
+// Extract pure client-side Discover helpers and run them with the shared taxonomy,
+// so count/seed consistency is verified against the exact shipped implementation.
+function extractFunctions(src, names) {
+  let out = ''
+  for (const name of names) {
+    const m = src.match(new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'm'))
+    assert.ok(m, `src/client.js missing function ${name}`)
+    const open = src.indexOf('{', m.index)
+    let depth = 0, end = -1
+    for (let i = open; i < src.length; i++) {
+      if (src[i] === '{') depth++
+      else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break } }
+    }
+    assert.ok(end > 0, `unbalanced braces in ${name}`)
+    out += src.slice(m.index, end) + '\n'
+  }
+  return out
+}
+const {
+  keyOf, discoverCatalogPool, discoverSeedFor, discoverGroupCounts,
+} = vm.runInNewContext(
+  extractFunctions(CLIENT_SRC, ['keyOf', 'discoverCatalogPool', 'discoverSeedFor', 'discoverGroupCounts']) +
+  '\n;({ keyOf, discoverCatalogPool, discoverSeedFor, discoverGroupCounts })',
+  { GROUPS, groupOf, groupOfSubcategory, subcategoryOf, console }
+)
+
+test('M4 / L3 / L4: discover counts and seeds share the deduped catalog pool', () => {
+  assert.equal(keyOf(' DSH-Context '), 'dsh-context')
+  assert.equal(keyOf(null), '')
+  const cat = {
+    featured: [{ name: 'dsh-mnemon', category: '上下文与记忆' }],
+    groups: [
+      { key: 'ai', items: [] }, // empty group: count must come from real pool, not 0
+      { key: 'workspace', items: [{ name: 'dsh-mnemon', category: '上下文与记忆' }, { name: 123 }, null] },
+    ],
+    categories: [
+      { key: 'context', items: [
+        { name: 'DSH-MNEMON', category: '上下文与记忆' }, // dedup case-insensitively
+        { name: 'dsh-tokenbank', category: '模型与 token' },
+        { name: '', category: 'model' },
+      ] },
+      { key: 'other', items: [
+        { name: 'dshmarket', category: '其他插件' },
+        { name: 'constructor', category: '其他插件' }, // prototype key must be safe
+      ] },
+    ],
+  }
+  const pool = discoverCatalogPool(cat)
+  assert.deepEqual(Array.from(pool, p => p.name), ['dsh-mnemon', 'dsh-tokenbank', 'dshmarket', 'constructor'])
+  const { counts, all } = discoverGroupCounts(cat)
+  assert.equal(all, pool.length)
+  assert.equal(Object.getPrototypeOf(counts), null, 'counts must use a null-prototype map')
+  assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), all, 'sum(group counts) === all')
+  assert.equal(discoverSeedFor(cat, { key: 'all' }).length, all)
+  for (const g of GROUPS) {
+    const seed = discoverSeedFor(cat, g)
+    assert.equal(counts[g.key], seed.length, `${g.key}: displayed count must equal seed length`)
+    assert.deepEqual(Array.from(seed, p => p.name), Array.from(pool, p => p.name).filter((_, i) => groupOf(pool[i]) === g.key))
+  }
+  assert.equal(counts.ai, 1, 'ai group has an item even though cat.groups[ai].items is empty')
+  assert.equal(counts.workspace, 1)
+  assert.equal(counts.automation, 2)
+  const empty = discoverGroupCounts(null)
+  assert.equal(empty.all, 0)
+  assert.equal(Object.getPrototypeOf(empty.counts), null)
+  for (const g of GROUPS) assert.equal(empty.counts[g.key], 0)
+})
+
+test('H2 / M1 / M2 / M5 / L1 / L2 / L5 client contract checks', () => {
+  // H2: explicit partial-failure message, short TTL / no cache on failure, npm pacing
+  assert.match(CLIENT_SRC, /npm 第 \{pages\} 页失败（\{reason\}），仅显示已获取项/)
+  assert.match(CLIENT_SRC, /if \(!failures\.length\) writeCache\(LS, ck, decorated\)/)
+  assert.match(CLIENT_SRC, /const NPM_PAGE_GAP_MS = 650/)
+  assert.match(CLIENT_SRC, /setPartial\(t\.partialFailure/)
+  // M1: q enters both the npm query and the discover cache key; empty q avoids duplicate fetch
+  assert.match(CLIENT_SRC, /run\(`\$\{DSH_SEARCH\} \$\{term\}`, active, term\)/)
+  assert.match(CLIENT_SRC, /const ck = 'discover:' \+ \(target \? target\.key : query\) \+ ':' \+ nq/)
+  // M2: fetchNpm timeout + 429/5xx retry + malformed object guard
+  assert.match(CLIENT_SRC, /NPM_TIMEOUT_MS = 10000/)
+  assert.match(CLIENT_SRC, /\(res\.status === 429 \|\| res\.status >= 500\) && attempt === 0/)
+  assert.match(CLIENT_SRC, /const p = \(o && o\.package\) \|\| \{\}/)
+  // M5: sourceServer only when catalog seed participates; staleCached appended
+  assert.match(CLIENT_SRC, /setUseCat\(seed\.length > 0\)/)
+  assert.match(CLIENT_SRC, /useCat && catalogCache && catalogCache\.stale \? \(t\.staleCached \|\| ''\) : ''/)
+  // L1 / L5
+  assert.match(CLIENT_SRC, /const subCounts = Object\.create\(null\)/)
+  assert.match(CLIENT_SRC, /catalogCache && all \? `\$\{c\.count\} \$\{t\.catCount\}` : t\.pickCat/)
+  assert.match(CLIENT_SRC, /const groups = Array\.isArray\(j\.groups\) \? j\.groups/)
+})
+
+test('client contract: confirmInstall scope, card title, readmeZh keys, labels, zh UI', () => {
+  // confirmInstall: spec/requestId must be declared before the first try so the
+  // second try can read them (a ReferenceError there was swallowed by catch).
+  const ciStart = CLIENT_SRC.indexOf('async function confirmInstall()')
+  const ci = CLIENT_SRC.slice(ciStart, CLIENT_SRC.indexOf('async function cancelInstall()', ciStart))
+  assert.ok(ciStart > 0, 'confirmInstall found')
+  const firstTry = ci.indexOf('try {')
+  assert.ok(firstTry > 0, 'first try found')
+  for (const decl of ["let spec = ''", "let requestId = ''"]) {
+    const pos = ci.indexOf(decl)
+    assert.ok(pos > 0 && pos < firstTry, `${decl} must be declared before the first try`)
+  }
+  assert.equal((ci.match(/\bconst (spec|requestId)\b/g) || []).length, 0, 'no shadowing const spec/requestId')
+  assert.match(ci, /spec = ver \? `\$\{name\}@\$\{ver\}` : name/)
+  assert.match(ci, /requestId = face\.newId\(\)/)
+  assert.match(ci, /await face\.install\(spec, requestId\)/)
+  // PluginCard heading is the package name; category stays in the separate badge.
+  assert.match(CLIENT_SRC, /const titleText = p\.name\b/)
+  assert.doesNotMatch(CLIENT_SRC, /const titleText = p\.category \|\| p\.name/)
+  // readmeZh paragraph keys must receive the same inline cleaning as Markdown.
+  const rvStart = CLIENT_SRC.indexOf('const lines = md.split')
+  const rv = CLIENT_SRC.slice(rvStart, CLIENT_SRC.indexOf('if (targets.length) translateMany', rvStart))
+  const inlineClean = '.replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, \'$1\').replace(/\\*\\*/g, \'\').replace(/`/g, \'\')'
+  assert.ok(rv.includes(inlineClean), 'readmeZh paragraphs must use Markdown inline-clean chain')
+  assert.match(rv, /!isHeading && !isList/)
+  // Old-server small categories prefer built-in 11-category labels over raw keys.
+  const subStart = CLIENT_SRC.indexOf('subKeys.map(sk =>')
+  const sub = CLIENT_SRC.slice(subStart, CLIENT_SRC.indexOf("h('form', { className: 'dsmm-bar'", subStart))
+  assert.match(sub, /CATEGORIES\.find\(c => c\.key === sk\)/)
+  assert.match(sub, /purposeLabel\(sk, isEn\(\)\)/)
+  // Site-wide Chinese UI (technical terms kept as-is).
+  assert.match(CLIENT_SRC, /sortStars: '星标数'/)
+  assert.match(CLIENT_SRC, /homepage: '主页'/)
+  assert.match(CLIENT_SRC, /opsOk: '成功', opsFail: '失败'/)
+  assert.match(CLIENT_SRC, /\.map\(r => errorText\(r\)\)/)
+  assert.ok(CLIENT_SRC.includes('isEn() ? `${map[cat] || map.unknown} (${detail})` : `${map[cat] || map.unknown}（${detail}）`'),
+    'errorText must use ASCII parentheses in English and full-width in Chinese')
+  // Detail back-restore and sticky back bar must remain intact.
+  assert.match(CLIENT_SRC, /dsmm-sticky-bar.*onBack/)
+  assert.match(CLIENT_SRC, /restoreState: restoreViewRef\.current/)
 })

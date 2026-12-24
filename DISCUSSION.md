@@ -1,4 +1,4 @@
-> **历史讨论记录（2026-12-16）**：本文描述初期方案选型与演进；当前实现以 [README.md](README.md) / [CHANGELOG.md](CHANGELOG.md) 为准，版本 0.2.0。
+> **历史讨论记录（2026-12-16）**：本文描述初期方案选型与演进；当前实现以 [README.md](README.md) / [CHANGELOG.md](CHANGELOG.md) 为准，当前版本见 [package.json](package.json)。
 > 下文为当时记录，反映早期方案与工具数量，不代表当前实现。
 >
 > ---
