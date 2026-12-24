@@ -7,13 +7,15 @@ import {
   versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
+  classifyByRules,
 } from '../src/pure.js'
 
-const PURE_FUNCTIONS = [
-  'versionNewer', 'isPrereleaseVersion', 'pickDefaultUpdateChoice', 'pickRegistryUpdateCandidate',
-  'hashOf', 'heatScore', 'sortItems', 'classifyError', 'looksEnglish', 'isDshRelated',
-  'unwrapChange', 'md5hex', 'validateCatalog', 'cacheKey', 'readCache', 'writeCache',
-]
+// Derive contract from src/pure.js's export list so new helpers are covered automatically.
+const PURE_EXPORT_BLOCK = fs.readFileSync(new URL('../src/pure.js', import.meta.url), 'utf8')
+  .match(/export\s*\{([\s\S]*?)\}\s*;?/)[1]
+const PURE_FUNCTIONS = PURE_EXPORT_BLOCK.split(',')
+  .map(s => s.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean)
+  .filter(name => !['LOGO_COLORS', 'PURPOSES', 'CATEGORY_TO_PURPOSE'].includes(name))
 
 test('versionNewer: numeric compare, +build metadata, same-core prerelease, v prefix', () => {
   assert.equal(versionNewer('1.22.5', '1.21.1'), true)
@@ -254,4 +256,27 @@ test('build artifact contract: lib/client.js defines each pure function exactly 
   assert.equal((code.match(/^[ \t]*const\s+LOGO_COLORS\s*=/gm) || []).length, 1, 'LOGO_COLORS defined once')
   assert.ok(code.includes('__BUILD_INFO__'), 'build info injected')
   assert.ok(code.includes('=== inlined pure.js'), 'pure.js inlined')
+  assert.ok(code.includes('const CATEGORY_RULES ='), 'shared category taxonomy injected')
+})
+
+test('category classification: semantic rules avoid npm keyword-search misclassification', () => {
+  const rules = JSON.parse(fs.readFileSync(new URL('../deploy-server/categories.json', import.meta.url), 'utf8'))
+  const cases = [
+    [{ name: 'dsh-usage-chart', description: 'Usage chart and visualization' }, 'chart'],
+    [{ name: 'dsh-tokenbank', description: 'TokenBank free model and API Key' }, 'model'],
+    [{ name: 'dsh-inner-browser-use', description: 'Browser automation with Playwright' }, 'browser'],
+    [{ name: 'dsh-worktree-space', description: 'Git worktree management' }, 'git'],
+    [{ name: 'dsh-mnemon', description: '长期记忆与上下文管理' }, 'context'],
+    [{ name: 'dsh-session-export', description: '会话管理与导出' }, 'session'],
+    [{ name: 'dsh-skillpie', description: 'Skill library manager' }, 'skill'],
+    [{ name: 'dsh-todo', description: '待办与任务管理' }, 'productivity'],
+    [{ name: 'dsh-sidebar-suite', description: 'Sidebar theme and UI' }, 'ui'],
+    [{ name: 'dsh-mcp-connector', description: 'MCP server connector' }, 'mcp'],
+    // Previously misclassified in chart / skill / git:
+    [{ name: 'dshmarket', description: 'Visual plugin market inside DeepSeek Harness' }, ''],
+    [{ name: 'dsh-skillpie', description: 'SkillPie skill library', category: 'skill' }, 'skill'],
+  ]
+  for (const [item, expected] of cases) {
+    assert.equal(classifyByRules(item, rules), expected, `${item.name} -> ${expected || 'unclassified'}`)
+  }
 })

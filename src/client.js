@@ -297,19 +297,9 @@ window.__ModuleLoader__.load({
       return promise
     }
 
-    // Discover categories: each maps to a keyword query against the DSH-tagged plugin set.
-    const CATEGORIES = [
-      { key: 'context', zh: '上下文与记忆', en: 'Context & memory', q: 'context memory' },
-      { key: 'productivity', zh: '效率工具', en: 'Productivity', q: 'session todo task' },
-      { key: 'mcp', zh: 'MCP 与连接', en: 'MCP & connectors', q: 'mcp server connector' },
-      { key: 'ui', zh: '界面与体验', en: 'UI & experience', q: 'sidebar panel ui' },
-      { key: 'skill', zh: '技能管理', en: 'Skill management', q: 'skill manager' },
-      { key: 'model', zh: '模型与 token', en: 'Models & tokens', q: 'model token' },
-      { key: 'git', zh: 'Git 与工作区', en: 'Git & workspace', q: 'git worktree' },
-      { key: 'browser', zh: '浏览器自动化', en: 'Browser automation', q: 'browser playwright' },
-      { key: 'chart', zh: '图表与可视化', en: 'Charts', q: 'chart visualize' },
-      { key: 'session', zh: '会话管理', en: 'Session management', q: 'session export' },
-    ]
+    // Discover categories: taxonomy + semantic rules injected at build time from
+    // deploy-server/categories.json (single source shared with refresh.py).
+    const CATEGORIES = CATEGORY_RULES.categories
 
     const STR = {
       zh: {
@@ -1771,6 +1761,9 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             for (const p of objs.map(mapObj)) {
               if (!p.name || seen.has(p.name)) continue
               if (!/dsh|deepseek/i.test(p.name)) continue  // DSH-ecosystem packages only
+              // Semantic single-category assignment shared with the server; never
+              // dump the whole npm result into whichever category was clicked.
+              if (cat && classifyByRules(p, CATEGORY_RULES) !== cat.key) continue
               seen.add(p.name); list.push(p)
             }
           } catch (_) { /* npm failed: still show the server-curated seed */ }
@@ -1790,7 +1783,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all')
         setPage(0)
         setUseCat(!!(catalogCache && cat.items))
-        run(`${DSH_SEARCH} ${cat.q || ''}`, cat)
+        run(DSH_SEARCH, cat)
       }
       function back() { setActive(null); setItems([]); setStatus('idle'); setUseCat(false) }
       useEffect(() => {
@@ -1808,7 +1801,7 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
             onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c) } } },
             h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : c.zh),
             h('div', { className: 'dsmm-cat-card-sub' },
-              c.q || (isEn() ? 'Browse all' : '点击查看全部 →'))))))
+              (c.items && c.items.length ? `${c.items.length} ${t.catCount}` : (isEn() ? 'Browse all' : '点击查看全部 →')))))))
       const terms = q.trim().split(/\s+/).filter(Boolean)
       const filtered = filterDiscover(items, { purposes: selectedPurposes, verifiedOnly, lifecycle, terms })
       const sorted = sortItems(filtered, sort)

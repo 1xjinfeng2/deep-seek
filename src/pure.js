@@ -108,26 +108,45 @@ function lifecycleOf(pushedAt, updated, now) {
   return 'active'
 }
 
-// Stable purpose taxonomy (complements CATEGORIES without changing its keys/q).
-const PURPOSES = [
-  { key: 'memory', zh: '记忆与上下文', en: 'Memory & context', re: /context|memory|recall|compact|strata|记忆|上下文|压缩/i },
-  { key: 'browser', zh: '浏览器自动化', en: 'Browser automation', re: /browser|playwright|puppeteer|chrome|crawl|浏览器|网页/i },
-  { key: 'chart', zh: '图表与可视化', en: 'Charts & visualization', re: /chart|visual|graph|diagram|dashboard|canvas|whiteboard|univer|genui|图表|可视化|仪表盘|画布|白板/i },
-  { key: 'model', zh: '模型与连接', en: 'Models & connectors', re: /model|token|mcp|connector|provider|gateway|oauth|llm|模型|连接|网关|订阅/i },
-  { key: 'ui', zh: '界面与体验', en: 'UI & experience', re: /\bui\b|theme|skin|sidebar|panel|css|interface|界面|主题|皮肤|侧栏|体验/i },
-  { key: 'workflow', zh: '效率与工作流', en: 'Productivity & workflow', re: /todo|task|skill|agent|team|workflow|plan|remind|效率|工作流|任务|技能|提醒|通知/i },
-  { key: 'devops', zh: '开发与运维', en: 'Dev & ops', re: /git|worktree|ssh|terminal|shell|powershell|deploy|docker|undo|patch|snapshot|开发|运维|终端|补丁|快照|回滚/i },
-  { key: 'data', zh: '数据与知识', en: 'Data & knowledge', re: /search|database|sqlite|rag|knowledge|index|report|搜索|数据|知识|检索|索引|报告/i },
-]
-function purposeText(p) {
-  if (!p || typeof p !== 'object') return ''
-  const kws = Array.isArray(p.keywords) ? p.keywords.filter(k => typeof k === 'string') : []
-  return [p.name, p.description, p.category, p.verifiedBy, ...kws].filter(Boolean).join(' ')
+// Purpose taxonomy is the SAME as the server's semantic category taxonomy
+// (injected at build time from deploy-server/categories.json). No second regex
+// vocabulary: cards, Discover filters and server categories always agree.
+const PURPOSES = (typeof CATEGORY_RULES !== 'undefined' && CATEGORY_RULES && Array.isArray(CATEGORY_RULES.categories))
+  ? CATEGORY_RULES.categories.map(c => ({ key: c.key, zh: c.zh, en: c.en }))
+  : []
+const CATEGORY_TO_PURPOSE = Object.fromEntries(PURPOSES.map(c => [c.key, c.key]))
+// Weighted semantic classification shared with deploy-server/refresh.py.
+// rules = CATEGORY_RULES (injected at build time); returns best key or ''.
+function classifyByRules(p, rules) {
+  if (!p || typeof p !== 'object' || !rules || !Array.isArray(rules.categories)) return ''
+  if (typeof p.category === 'string' && p.category) return p.category
+  const name = String(p.name || '').toLowerCase()
+  const desc = String(p.description || '').toLowerCase()
+  const kws = Array.isArray(p.keywords) ? p.keywords.filter(k => typeof k === 'string').join(' ').toLowerCase() : ''
+  const w = rules.weights || {}
+  const sw = w.strong || { name: 10, keywords: 6, description: 4 }
+  const mw = w.mid || { name: 5, keywords: 3, description: 2 }
+  const threshold = Number(rules.threshold) || 5
+  let best = '', bestScore = 0
+  for (const c of rules.categories) {
+    let score = 0
+    for (const [tier, weights] of [['strong', sw], ['mid', mw]]) {
+      for (const raw of (c[tier] || [])) {
+        if (typeof raw !== 'string' || !raw) continue
+        const word = raw.toLowerCase()
+        if (name.includes(word)) score += weights.name || 0
+        else if (kws.includes(word)) score += weights.keywords || 0
+        else if (desc.includes(word)) score += weights.description || 0
+      }
+    }
+    if (score >= threshold && score > bestScore) { best = c.key; bestScore = score }
+  }
+  return best
 }
 function purposesOf(p) {
-  const text = purposeText(p)
-  if (!text) return []
-  return PURPOSES.filter(x => x.re.test(text)).map(x => x.key)
+  const rules = typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null
+  const key = classifyByRules(p, rules)
+  return key ? [key] : []
 }
 function primaryPurposeOf(p) { return purposesOf(p)[0] || '' }
 function purposeLabel(key, en) {
@@ -427,7 +446,7 @@ export {
   numOr0, versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
-  compatScore, lifecycleOf, PURPOSES, purposesOf, primaryPurposeOf, purposeLabel,
+  compatScore, lifecycleOf, PURPOSES, CATEGORY_TO_PURPOSE, classifyByRules, purposesOf, primaryPurposeOf, purposeLabel,
   verifiedSourceText, verifiedFlagOf, verifiedInfoOf, verifiedNamesFromItems,
   verifiedNamesOf, redactSensitive, searchParts, matchesTerms, filterDiscover,
 }

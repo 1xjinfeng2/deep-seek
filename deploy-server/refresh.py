@@ -46,7 +46,13 @@ DEFAULT_MIRRORS = [
 ]
 UA = {"Accept": "application/json", "User-Agent": "dsh-my-market-catalog/1.0"}
 
-CATEGORIES = [
+# Category taxonomy + semantic classification rules, shared with the client
+# via deploy-server/categories.json (single source of truth).
+CATEGORY_RULES_PATH = Path(
+    os.environ.get("MARKET_CATEGORIES", "").strip()
+    or str(CATALOG.parent / "categories.json")
+)
+_DEFAULT_CATEGORIES = [
     {"key": "context", "zh": "上下文与记忆", "en": "Context & memory", "q": "context memory"},
     {"key": "productivity", "zh": "效率工具", "en": "Productivity", "q": "session todo task"},
     {"key": "mcp", "zh": "MCP 与连接", "en": "MCP & connectors", "q": "mcp server connector"},
@@ -58,6 +64,26 @@ CATEGORIES = [
     {"key": "chart", "zh": "图表与可视化", "en": "Charts", "q": "chart visualize"},
     {"key": "session", "zh": "会话管理", "en": "Session management", "q": "session export"},
 ]
+
+
+def _load_category_rules():
+    """Load taxonomy + scoring rules from categories.json, falling back safely."""
+    try:
+        doc = json.loads(CATEGORY_RULES_PATH.read_text(encoding="utf-8"))
+        cats = doc.get("categories")
+        if isinstance(cats, list) and cats:
+            return {
+                "categories": [c for c in cats if isinstance(c, dict) and c.get("key")],
+                "threshold": float(doc.get("threshold", 5)),
+                "weights": doc.get("weights") or {},
+            }
+    except Exception as ex:
+        print("category rules unavailable, using built-in taxonomy:", ex, file=sys.stderr)
+    return {"categories": _DEFAULT_CATEGORIES, "threshold": 5.0, "weights": {}}
+
+
+CATEGORY_RULES = _load_category_rules()
+CATEGORIES = CATEGORY_RULES["categories"]
 
 FETCH_TIMEOUT = 10    # per-request timeout (seconds)
 FETCH_RETRIES = 1     # bounded retries per mirror
@@ -379,6 +405,43 @@ def _last_push_time(baseline):
         return None, None
 
 
+def classify_item(item):
+    """Assign an item to its single best-matching category using weighted rules.
+
+    Returns the category key or None when no category scores above threshold.
+    Name matches weigh most, then keywords, then description; this avoids the
+    old broad `keywords:dsh-plugin <q>` search that put the same hot plugins in
+    every category regardless of what they actually do.
+    """
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("name") or "").lower()
+    desc = str(item.get("description") or "").lower()
+    kws = item.get("keywords")
+    kw_text = " ".join(str(k) for k in kws if isinstance(k, str)).lower() if isinstance(kws, list) else ""
+    w = CATEGORY_RULES.get("weights") or {}
+    sw = w.get("strong") or {"name": 10, "keywords": 6, "description": 4}
+    mw = w.get("mid") or {"name": 5, "keywords": 3, "description": 2}
+    threshold = CATEGORY_RULES.get("threshold", 5.0)
+    best_key, best_score = None, 0.0
+    for c in CATEGORIES:
+        score = 0.0
+        for tier, weights in (("strong", sw), ("mid", mw)):
+            for word in c.get(tier) or []:
+                if not isinstance(word, str) or not word:
+                    continue
+                needle = word.lower()
+                if needle in name:
+                    score += weights.get("name", 0)
+                elif needle in kw_text:
+                    score += weights.get("keywords", 0)
+                elif needle in desc:
+                    score += weights.get("description", 0)
+        if score >= threshold and score > best_score:
+            best_key, best_score = c["key"], score
+    return best_key
+
+
 def _load_verified():
     """Read verified.json into a lowercase name set, or None when absent/corrupt/empty.
 
@@ -572,11 +635,13 @@ def main(argv=None):
                   (INCREMENTAL_MIN_AGE, last_src or "none"))
 
     if not skip_fetch:
+        fetched_all = []
         try:
             objs = fetch("keywords:dsh-plugin", 250, deadline=deadline)
             items = [pack(o) for o in objs]
             items = [x for x in items if x and x["name"]]
             items.sort(key=lambda x: x["weekly"], reverse=True)
+            fetched_all = items
             fresh_featured = items[:100]
             if fresh_featured:
                 catalog["featured"] = (fresh_featured if args.full
@@ -593,19 +658,22 @@ def main(argv=None):
             stale_sections += 1
             print("featured: reusing %d old entries (stale)" % len(old_featured), file=sys.stderr)
 
+        # Semantic single-category assignment from one full fetch. Old per-category
+        # npm searches (`keywords:dsh-plugin <q>`) returned the same hot plugins
+        # for every category, causing heavy overlap and misclassification.
+        buckets = {c["key"]: [] for c in CATEGORIES}
+        for x in fetched_all:
+            key = classify_item(x)
+            if key in buckets:
+                entry = dict(x)
+                entry["category"] = key
+                buckets[key].append(entry)
         for c in CATEGORIES:
+            key = c["key"]
             entry = {k: c[k] for k in ("key", "zh", "en", "q")}
-            prev = old_cats.get(c["key"], {})
+            prev = old_cats.get(key, {})
             old_items = prev.get("items") if isinstance(prev.get("items"), list) else []
-            fresh = []
-            try:
-                objs = fetch("keywords:dsh-plugin " + c["q"], 60, deadline=deadline)
-                xs = [pack(o, c.get("zh", "")) for o in objs]
-                xs = [x for x in xs if x and ("dsh" in x["name"].lower() or "deepseek" in x["name"].lower())]
-                xs.sort(key=lambda x: x["weekly"], reverse=True)
-                fresh = xs[:30]
-            except Exception as ex:
-                print("category %s failed: %s" % (c["key"], ex), file=sys.stderr)
+            fresh = buckets[key][:30]
             if fresh:
                 entry["items"] = fresh if args.full else _upsert_items(old_items, fresh)
                 refreshed_sections += 1

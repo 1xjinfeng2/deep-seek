@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const srcDir = path.join(root, 'deploy-server')
-const files = ['server.py', 'refresh.py', 'translate.py', 'warmup.py']
+const pyFiles = ['server.py', 'refresh.py', 'translate.py', 'warmup.py']
+const files = [...pyFiles, 'categories.json']  // semantic taxonomy (single source of truth)
 const optionalFiles = ['verified.json']
 const optionalSources = {
   // Whitelist lives in registry/verified.json (i.e. deploy-server/../registry/verified.json).
@@ -86,7 +87,7 @@ const script = [
   ...parts,
   ...optionalParts,
   'echo "Compiling..."',
-  `python3 -m py_compile ${files.join(' ')}`,
+  `python3 -m py_compile ${pyFiles.join(' ')}`,
   'cd "$DIR"',
   `# Per-file atomic replace after all files unpacked and compiled.`,
   `for f in ${files.join(' ')}; do mv -f "$UNPACK_DIR/$f" "$DIR/$f"; done`,

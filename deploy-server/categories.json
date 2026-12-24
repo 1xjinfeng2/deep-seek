@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "threshold": 5,
+  "weights": { "strong": { "name": 10, "keywords": 6, "description": 4 }, "mid": { "name": 5, "keywords": 3, "description": 2 } },
+  "categories": [
+    {
+      "key": "model", "zh": "模型与 token", "en": "Models & tokens", "q": "model token",
+      "strong": ["模型接入", "model provider", "免费模型", "tokenbank", "api key", "apikey", "模型选择", "模型管理", "llm provider", "模型切换", "provider", "token 消耗", "额度", "计费", "模型能力", "qwen", "dashscope", "模型价格"],
+      "mid": ["model", "token", "模型"]
+    },
+    {
+      "key": "context", "zh": "上下文与记忆", "en": "Context & memory", "q": "context memory",
+      "strong": ["记忆", "memory", "上下文", "context window", "recall", "mnemon", "知识库", "笔记", "编年", "timeline", "长期记忆", "docs index", "文档索引"],
+      "mid": ["context", "摘要", "压缩", "rag", "embedding"]
+    },
+    {
+      "key": "git", "zh": "Git 与工作区", "en": "Git & workspace", "q": "git worktree",
+      "strong": ["git worktree", "worktree", "git 分支", "git branch", "git commit", "git-panel", "git status", "版本控制", "git仓库", "git 仓库", "git diff", "git log"],
+      "mid": ["git"]
+    },
+    {
+      "key": "ui", "zh": "界面与体验", "en": "UI & experience", "q": "sidebar panel ui",
+      "strong": ["sidebar", "侧栏", "主题", "theme", "skin", "界面", "panel dock", "reading view", "阅读视图", "显示优化", "better-sidebar", "statusbar", "状态栏", "ui 皮肤", "壁纸", "wallpaper", "美化"],
+      "mid": ["panel", "layout", "display", "外观", "样式", "css", "字体"]
+    },
+    {
+      "key": "browser", "zh": "浏览器自动化", "en": "Browser automation", "q": "browser playwright",
+      "strong": ["playwright", "browser-use", "浏览器自动化", "browser automation", "puppeteer", "chrome devtools", "网页自动化", "web automation", "selenium", "agent-browser"],
+      "mid": ["browser", "浏览器", "browse", "网页浏览"]
+    },
+    {
+      "key": "mcp", "zh": "MCP 与连接", "en": "MCP & connectors", "q": "mcp server connector",
+      "strong": ["mcp server", "mcp 服务", "mcp 连接器", "mcp connector", "mcp 市场", "mcp 工具", "mcp adapter", "mcp 适配", "mcp 面板", "stdio mcp", "streamable-http"],
+      "mid": ["mcp"]
+    },
+    {
+      "key": "session", "zh": "会话管理", "en": "Session management", "q": "session export",
+      "strong": ["会话管理", "session console", "session manager", "session export", "会话归档", "会话控制台", "对话历史", "归档", "archive", "会话压缩", "session collector", "session recall"],
+      "mid": ["session", "conversation", "会话"]
+    },
+    {
+      "key": "productivity", "zh": "效率工具", "en": "Productivity", "q": "session todo task",
+      "strong": ["todo", "taskboard", "待办", "任务管理", "效率", "office", "ppt", "excel", "word", "poster", "海报", "progress", "进度", "计时", "快捷键", "日程", "工作流", "kanban", "看板", "design", "设计"],
+      "mid": ["task", "productivity", "办公", "视频", "图片生成", "image gen", "automation", "自动化"]
+    },
+    {
+      "key": "skill", "zh": "技能管理", "en": "Skill management", "q": "skill manager",
+      "strong": ["skill manager", "skillpie", "技能管理", "技能库", "skills tab", "agent skill", "技能市场", "skill.md", "skill 安装", "技能工作台"],
+      "mid": ["skill", "技能"]
+    },
+    {
+      "key": "chart", "zh": "图表与可视化", "en": "Charts", "q": "chart visualize",
+      "strong": ["chart", "可视化", "图表", "drawio", "antv", "mermaid", "graphviz", "echarts", "流程图", "思维导图", "plotly", "whiteboard", "白板", "ggplot"],
+      "mid": ["visualize", "visualisation", "charting", "绘图", "画图", "图形"]
+    }
+  ]
+}

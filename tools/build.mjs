@@ -76,6 +76,10 @@ try {
 const buildDate = new Date().toISOString() // always UTC (ISO 8601 'Z')
 const BUILD_INFO_DECL = `const __BUILD_INFO__ = ${JSON.stringify({ version: pkg.version, build: buildDate.slice(0, 16).replace('T', ' ') + ' UTC', commit: gitCommit })};`
 
+// --- 0b. semantic category taxonomy (shared with deploy-server/refresh.py) ---
+const categoryRules = JSON.parse(read('deploy-server/categories.json'))
+const CATEGORY_RULES_DECL = `const CATEGORY_RULES = ${JSON.stringify(categoryRules)};`
+
 // --- 1. translation data ---
 const tr = JSON.parse(read('i18n/translations.json'))
 const trEntries = Object.entries(tr).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')
@@ -213,7 +217,7 @@ client = client.replace(anchor, () => anchor + '\n\n    // === inlined pure.js (
 // 3e. Inject build info right after the loader opens (before BUILD_INFO is used).
 const infoAnchor = 'factory(require) {'
 assertOnce(client, infoAnchor, 'build info anchor')
-client = client.replace(infoAnchor, () => infoAnchor + '\n    ' + BUILD_INFO_DECL)
+client = client.replace(infoAnchor, () => infoAnchor + '\n    ' + BUILD_INFO_DECL + '\n    ' + CATEGORY_RULES_DECL)
 
 // --- 4. write output + syntax assertion + report ---
 const outFile = path.join(root, 'lib/client.js')
