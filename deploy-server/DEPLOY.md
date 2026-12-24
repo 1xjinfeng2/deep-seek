@@ -82,7 +82,7 @@ systemctl status dsh-market --no-pager
 | 端点 | 方法 | 说明 |
 | --- | --- | --- |
 | `/health` | GET | 健康检查，返回 `{"ok": true, ...}` |
-| `/catalog.json` | GET | 完整目录 JSON（featured + 10 分类，含 `verified` 等字段） |
+| `/catalog.json` | GET | 完整目录 JSON（featured + 11 小类 `categories` + 4 大分类 `groups`，含 `verified` 等字段） |
 | `/translate?q=...` | GET | 英文描述翻译，受 `MARKET_TRANSLATE_TOKEN` 与 `MARKET_TRANSLATE_RATE` 约束 |
 | `/mcp` | POST（GET 返回 405） | Streamable-HTTP MCP 端点（JSON-RPC 2.0，协议 2025-03-26），供 Agent 查询插件 |
 | `/llms.txt` | GET | 精简 Markdown 目录（插件名 + 一句话描述 + 分类） |
@@ -168,6 +168,26 @@ curl -i http://127.0.0.1:<PORT>/mcp
 
 ### refresh.py 刷新参数与快照轮转
 
+#### 两层分类与全量取数
+
+分类规则来自 `<SERVER_DIR>/categories.json`（`MARKET_CATEGORIES` 可覆盖），新增
+`groups` 大分类数组（4 组：`ai` / `workspace` / `experience` / `automation`），每组含
+`{key, zh, en, q, subcategories, items}`；`items` 是其 `subcategories` 所列小类
+`items` 的并集，按 `name` 去重并按 `weekly` 降序排列（不截断）。
+同时保留原有 `categories`（11 个小类，含 `other` 兜底）与 `featured`，兼容旧客户端。
+
+- **多页抓取**：`fetch("keywords:dsh-plugin", 250, from_=offset, ...)` 按每页 250 条分页，
+  默认最多 4 页（1000 条），覆盖所有可搜索到的 DSH 插件；以 `name` 去重合并为
+  `fetched_all` 后按 `weekly` 降序。遵守 `REFRESH_TIMEOUT` 总时限与每页 ≥0.6s 限速；
+  某一页失败时保留已抓页并继续完成本轮刷新（不会因单页故障整体中断）。
+- **全量归类、不截断**：去掉原有每类 `[:30]` 截断；`classify_item(x)` 命中的插件归入
+  对应小类并写 `entry["category"] = key`。`other` 的 `strong`/`mid` 均为空，永远不会被
+  `classify_item` 命中，因此**未命中任何语义小类的插件由 `else` 分支显式归入 `other`**
+  （`entry["category"] = "other"`），确保扫描到的每个 DSH 插件都有归属、绝不丢弃。
+- **groups 聚合与自检**：`groups` 从最终 `categories`（含 upsert 保留的人工字段、
+  `verified` 与 stale 条目）聚合；`--incremental` 跳过分支同样从旧 `categories` 重建 `groups`。
+  刷新日志在 `groups` 缺失或为空时告警，并打印每个大分类与每个小类的条目数便于核对。
+
 ```bash
 # 默认：全量抓取 + upsert-only 合并（保留已有条目与人工字段，不删除）
 <PYTHON_BIN> refresh.py
@@ -206,7 +226,9 @@ cp "$(ls -1 <SERVER_DIR>/catalog.snapshot-*.json | sort -V | tail -n 1)" <SERVER
 | `MARKET_TRANSLATE_RATE` | `30` | `/translate` 单 IP 每分钟滑动窗口上限，超限返回 429 并带 `Retry-After`；`0` 表示关闭限流；`/health`、`/catalog.json` 不限 |
 | `MARKET_CATALOG` | `<SERVER_DIR>/catalog.json` | 目录 JSON 路径；快照与默认 `verified.json` 位于同目录 |
 | `MARKET_VERIFIED` | `<catalog 所在目录>/verified.json` | 人工/社区 verified 名单路径 |
-| `REFRESH_TIMEOUT` | `180` | 单轮刷新总时限（秒），超时后未完成的分类沿用旧数据 |
+| `MARKET_CATEGORIES` | `<catalog 所在目录>/categories.json` | 两层分类规则（`groups` + `categories` + `threshold`/`weights`）路径 |
+| `MARKET_MAX_PAGES` | `4` | `refresh.py` 搜索分页上限（1–20，每页 250 条，默认最多 1000 条；超出自动钳制） |
+| `REFRESH_TIMEOUT` | `180` | 单轮刷新总时限（秒），超时后停止后续分页/分段并沿用旧数据 |
 | `NPM_SEARCH_MIRRORS` | npm 官方 + npmmirror | 逗号分隔的 npm 搜索镜像地址，仅接受不含凭据的 `https://`（含用户名/密码、控制字符或非法主机名的条目告警并跳过），无需改源码 |
 | `WARM_MAX` | `70` | `warmup.py` 每轮最多新翻译的字符串数 |
 

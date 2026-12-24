@@ -6,11 +6,19 @@ Fetches the DSH plugin set from npm, ranks by weekly downloads, and writes
 a catalog consumed by the DSH client. Runs on a cron timer. The client keeps
 its own hardcoded fallback, so a failed refresh never breaks the plugin.
 
+The catalog uses a two-level taxonomy: `groups` (4 big groups) aggregate the
+`categories` (11 small categories) declared in categories.json. Every fetched
+DSH plugin is classified into a small category, with `other` as the explicit
+fallback so nothing is ever dropped. Pagination (MARKET_MAX_PAGES, default 4
+pages x 250 = 1000) covers all searchable plugins instead of a single page.
+
 Resilience:
   * A failing section falls back to the corresponding section of the previous
     catalog.json (marked stale) instead of poisoning the whole file.
   * A single round is bounded by REFRESH_TIMEOUT (default 180s).
   * Mirrors are configurable via NPM_SEARCH_MIRRORS (comma-separated URLs).
+  * A failing pagination page keeps the pages already fetched and continues
+    the refresh round.
   * Before every successful write the previous catalog is rotated into
     catalog.snapshot-<N>.json (last 3 kept); a valid snapshot can restore
     the catalog if the current file is lost or corrupted.
@@ -37,6 +45,8 @@ CATALOG = Path(os.environ.get("MARKET_CATALOG", "").strip() or str(ROOT / "catal
 VERIFIED = Path(os.environ.get("MARKET_VERIFIED", "").strip() or str(CATALOG.parent / "verified.json"))
 SNAPSHOT_KEEP = 3
 INCREMENTAL_MIN_AGE = 3600  # seconds; --incremental skips upstream fetch below this age
+PAGE_SIZE = 250             # npm search `size` per page
+DEFAULT_MAX_PAGES = 4       # 4 x 250 = 1000 searchable plugins by default
 MANUAL_FIELDS = ("verified", "curated", "rating", "pinned", "featured",
                  "notes", "tags", "manual", "community")
 # Fallback mirrors: override with NPM_SEARCH_MIRRORS="url1,url2" (no code edit).
@@ -63,7 +73,19 @@ _DEFAULT_CATEGORIES = [
     {"key": "browser", "zh": "浏览器自动化", "en": "Browser automation", "q": "browser playwright"},
     {"key": "chart", "zh": "图表与可视化", "en": "Charts", "q": "chart visualize"},
     {"key": "session", "zh": "会话管理", "en": "Session management", "q": "session export"},
+    {"key": "other", "zh": "其他插件", "en": "Other plugins", "q": "dsh-plugin"},
 ]
+_DEFAULT_GROUPS = [
+    {"key": "ai", "zh": "AI 与模型", "en": "AI & Models", "q": "model mcp skill",
+     "subcategories": ["model", "mcp", "skill"]},
+    {"key": "workspace", "zh": "工作区与会话", "en": "Workspace & Sessions",
+     "q": "context session git", "subcategories": ["context", "session", "git"]},
+    {"key": "experience", "zh": "界面与效率", "en": "UI & Productivity",
+     "q": "ui productivity chart", "subcategories": ["ui", "productivity", "chart"]},
+    {"key": "automation", "zh": "自动化与浏览", "en": "Automation & Browser",
+     "q": "browser automation", "subcategories": ["browser", "other"]},
+]
+_DEFAULT_OTHER = {"key": "other", "zh": "其他插件", "en": "Other plugins", "q": "dsh-plugin"}
 
 
 def _load_category_rules():
@@ -72,18 +94,26 @@ def _load_category_rules():
         doc = json.loads(CATEGORY_RULES_PATH.read_text(encoding="utf-8"))
         cats = doc.get("categories")
         if isinstance(cats, list) and cats:
+            cat_list = [c for c in cats if isinstance(c, dict) and c.get("key")]
+            if not any(c.get("key") == "other" for c in cat_list):
+                cat_list.append(dict(_DEFAULT_OTHER))
+            groups = doc.get("groups")
             return {
-                "categories": [c for c in cats if isinstance(c, dict) and c.get("key")],
+                "categories": cat_list,
+                "groups": [g for g in groups if isinstance(g, dict) and g.get("key")]
+                if isinstance(groups, list) and groups else list(_DEFAULT_GROUPS),
                 "threshold": float(doc.get("threshold", 5)),
                 "weights": doc.get("weights") or {},
             }
     except Exception as ex:
         print("category rules unavailable, using built-in taxonomy:", ex, file=sys.stderr)
-    return {"categories": _DEFAULT_CATEGORIES, "threshold": 5.0, "weights": {}}
+    return {"categories": list(_DEFAULT_CATEGORIES), "groups": list(_DEFAULT_GROUPS),
+            "threshold": 5.0, "weights": {}}
 
 
 CATEGORY_RULES = _load_category_rules()
 CATEGORIES = CATEGORY_RULES["categories"]
+GROUPS = CATEGORY_RULES["groups"]
 
 FETCH_TIMEOUT = 10    # per-request timeout (seconds)
 FETCH_RETRIES = 1     # bounded retries per mirror
@@ -141,6 +171,15 @@ def _round_timeout():
         return 180.0
 
 
+def _max_pages():
+    """Number of npm search pages per refresh (1..20, default 4)."""
+    try:
+        v = int(str(os.environ.get("MARKET_MAX_PAGES", "")).strip() or DEFAULT_MAX_PAGES)
+        return min(20, max(1, v))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_PAGES
+
+
 def _remaining(deadline):
     return deadline - time.monotonic()
 
@@ -187,16 +226,16 @@ def _retry_after(ex):
     return 0.0
 
 
-def fetch(text, size, retries=FETCH_RETRIES, deadline=None):
+def fetch(text, size, from_=0, retries=FETCH_RETRIES, deadline=None):
     """Fetch from primary registry, falling back to mirrors on failure.
 
     Validates the npm response envelope so one malformed payload cannot poison
-    the entire catalog.
+    the entire catalog. `from_` maps to the npm search `from` offset for paging.
     """
     if deadline is None:
         deadline = time.monotonic() + _round_timeout()
     _rate_limit(deadline)
-    qs = urllib.parse.urlencode({"text": text, "size": size})
+    qs = urllib.parse.urlencode({"text": text, "size": size, "from": _safe_int(from_)})
     last = None
     for base in _mirrors():
         req = urllib.request.Request(base + "?" + qs, headers=UA)
@@ -486,6 +525,51 @@ def _iter_items(catalog):
                         yield x
 
 
+def _build_groups(categories, groups_def):
+    """Aggregate small-category items into big groups (deduped, weekly descending).
+
+    Works from the final `categories` list so manual fields, verified flags and
+    upserted/stale entries all flow into `groups` without truncation.
+    """
+    by_key = {}
+    if isinstance(categories, list):
+        for c in categories:
+            if isinstance(c, dict) and isinstance(c.get("key"), str):
+                by_key[c["key"]] = c
+    out = []
+    raw = groups_def if isinstance(groups_def, list) else _DEFAULT_GROUPS
+    for g in raw:
+        if not isinstance(g, dict) or not g.get("key"):
+            continue
+        subs = [s for s in (g.get("subcategories") or []) if isinstance(s, str)]
+        merged = {}
+        for sk in subs:
+            c = by_key.get(sk)
+            if not isinstance(c, dict):
+                continue
+            items = c.get("items")
+            if not isinstance(items, list):
+                continue
+            for x in items:
+                if not isinstance(x, dict) or not x.get("name"):
+                    continue
+                k = str(x["name"]).strip().lower()
+                prev = merged.get(k)
+                if prev is None or _safe_int(x.get("weekly")) > _safe_int(prev.get("weekly")):
+                    merged[k] = dict(x)
+        out.append({
+            "key": g["key"],
+            "zh": g.get("zh", ""),
+            "en": g.get("en", ""),
+            "q": g.get("q", ""),
+            "subcategories": subs,
+            "items": sorted(merged.values(),
+                            key=lambda x: (-_safe_int(x.get("weekly")),
+                                           str(x.get("name") or "").lower())),
+        })
+    return out
+
+
 def _apply_verified(catalog, verified_set):
     """Set verified on every item only when a non-empty whitelist was loaded.
 
@@ -598,6 +682,7 @@ def main(argv=None):
         "updatedAt": old_updated or _iso_now(),
         "featured": [],
         "categories": [],
+        "groups": [],
         "stale": False,
         "sources": {"npm": False, "github": False, "gitee": False},
     }
@@ -636,20 +721,41 @@ def main(argv=None):
 
     if not skip_fetch:
         fetched_all = []
-        try:
-            objs = fetch("keywords:dsh-plugin", 250, deadline=deadline)
-            items = [pack(o) for o in objs]
-            items = [x for x in items if x and x["name"]]
-            items.sort(key=lambda x: x["weekly"], reverse=True)
-            fetched_all = items
-            fresh_featured = items[:100]
-            if fresh_featured:
-                catalog["featured"] = (fresh_featured if args.full
-                                       else _upsert_items(old_featured, fresh_featured))
-                npm_ok = True
-                refreshed_sections += 1
-        except Exception as ex:
-            print("npm fetch failed:", ex, file=sys.stderr)
+        max_pages = _max_pages()
+        seen_names = {}
+        for page in range(max_pages):
+            if _remaining(deadline) <= 0:
+                print("npm multi-page fetch stopped: round deadline exceeded", file=sys.stderr)
+                break
+            offset = page * PAGE_SIZE
+            try:
+                objs = fetch("keywords:dsh-plugin", PAGE_SIZE, from_=offset, deadline=deadline)
+                items = [pack(o) for o in objs]
+                items = [x for x in items if x and x["name"]]
+            except Exception as ex:
+                # Keep pages already fetched; a single bad page must not abort the round.
+                print("npm fetch failed on page %d/%d (from=%d): %s" %
+                      (page + 1, max_pages, offset, ex), file=sys.stderr)
+                break
+            for x in items:
+                k = str(x["name"]).strip().lower()
+                prev = seen_names.get(k)
+                if prev is None or x["weekly"] > prev["weekly"]:
+                    seen_names[k] = x
+            print("npm page %d/%d (from=%d): %d items" %
+                  (page + 1, max_pages, offset, len(items)), file=sys.stderr)
+            if len(items) < PAGE_SIZE:
+                # Last page: upstream has no more results.
+                break
+        fetched_all = sorted(seen_names.values(),
+                             key=lambda x: (-_safe_int(x.get("weekly")),
+                                            str(x.get("name") or "").lower()))
+        fresh_featured = fetched_all[:100]
+        if fresh_featured:
+            catalog["featured"] = (fresh_featured if args.full
+                                   else _upsert_items(old_featured, fresh_featured))
+            npm_ok = True
+            refreshed_sections += 1
 
         if not catalog["featured"] and old_featured:
             # Section-level stale only: keep old entries verbatim (order, fields,
@@ -658,22 +764,25 @@ def main(argv=None):
             stale_sections += 1
             print("featured: reusing %d old entries (stale)" % len(old_featured), file=sys.stderr)
 
-        # Semantic single-category assignment from one full fetch. Old per-category
-        # npm searches (`keywords:dsh-plugin <q>`) returned the same hot plugins
-        # for every category, causing heavy overlap and misclassification.
+        # Semantic single-category assignment from the full multi-page fetch.
+        # No [:30] truncation: every scanned plugin gets a category, and unmatched
+        # plugins fall into `other` (whose strong/mid rules are empty, so it is
+        # never returned by classify_item and must be assigned explicitly here).
         buckets = {c["key"]: [] for c in CATEGORIES}
+        buckets.setdefault("other", [])
         for x in fetched_all:
             key = classify_item(x)
-            if key in buckets:
-                entry = dict(x)
-                entry["category"] = key
-                buckets[key].append(entry)
+            if key not in buckets:
+                key = "other"
+            entry = dict(x)
+            entry["category"] = key
+            buckets[key].append(entry)
         for c in CATEGORIES:
             key = c["key"]
             entry = {k: c[k] for k in ("key", "zh", "en", "q")}
             prev = old_cats.get(key, {})
             old_items = prev.get("items") if isinstance(prev.get("items"), list) else []
-            fresh = buckets[key][:30]
+            fresh = buckets[key]
             if fresh:
                 entry["items"] = fresh if args.full else _upsert_items(old_items, fresh)
                 refreshed_sections += 1
@@ -688,12 +797,17 @@ def main(argv=None):
             catalog["categories"].append(entry)
 
     verified_count = _apply_verified(catalog, verified_set)
+    # Rebuild big groups for both fresh and --incremental skip branches, from the
+    # final categories (so manual fields / verified / stale entries are preserved).
+    catalog["groups"] = _build_groups(catalog["categories"], CATEGORY_RULES["groups"])
 
     # Schema self-check: warn (don't block) when critical fields are missing,
     # so a silent field regression (q/avatar/keywords/updated) is visible in logs.
     problems = []
     if not isinstance(catalog.get("featured"), list): problems.append("featured missing")
     if not isinstance(catalog.get("categories"), list): problems.append("categories missing")
+    if not isinstance(catalog.get("groups"), list) or not catalog["groups"]:
+        problems.append("groups missing or empty")
     no_q = [c.get("key") for c in catalog.get("categories", []) if not c.get("q")]
     if no_q: problems.append("categories missing q: " + ",".join(str(x) for x in no_q))
     no_avatar = sum(1 for x in catalog.get("featured", []) if not isinstance(x, dict) or not x.get("avatar"))
@@ -704,6 +818,12 @@ def main(argv=None):
     if no_upd: problems.append("featured without updated: %d" % no_upd)
     if problems:
         print("catalog schema warnings: " + "; ".join(problems), file=sys.stderr)
+
+    # Per-group and per-category counts for quick verification of full coverage.
+    for g in (catalog.get("groups") if isinstance(catalog.get("groups"), list) else []):
+        print("group %s: %d items" % (g.get("key"), len(g.get("items", []))))
+    for c in (catalog.get("categories") if isinstance(catalog.get("categories"), list) else []):
+        print("category %s: %d items" % (c.get("key"), len(c.get("items", []))))
 
     # Never overwrite a good catalog with an empty one. Only when every section
     # is empty (no fresh data AND no baseline) do we skip writing entirely.
@@ -723,6 +843,10 @@ def main(argv=None):
             # Non-dict sources in an old catalog are normalized into the
             # default shape above; that is a format-only difference.
             base_cmp["sources"] = catalog["sources"]
+        if not base_cmp.get("groups"):
+            # Old catalog with missing/empty groups: they are a deterministic
+            # projection of categories, so rebuilding them is format-only too.
+            base_cmp["groups"] = catalog["groups"]
         if (_content_fingerprint(_strip_verified(catalog))
                 == _content_fingerprint(_strip_verified(base_cmp))):
             only_verified_or_format = True
@@ -744,9 +868,10 @@ def main(argv=None):
         catalog["pushed_at"] = _iso_now()
 
     if args.dry_run:
-        print("[dry-run] validated: featured=%d categories=%d verified=%d stale=%s "
+        print("[dry-run] validated: featured=%d categories=%d groups=%d verified=%d stale=%s "
               "snapshot_next=%s (no files written)" %
-              (len(catalog["featured"]), len(catalog["categories"]), verified_count,
+              (len(catalog["featured"]), len(catalog["categories"]),
+               len(catalog["groups"]), verified_count,
                catalog["stale"], "%s.snapshot-%d.json" %
                (CATALOG.stem, (_snapshot_paths()[0][0] if _snapshot_paths() else 0) + 1)))
         return 0
@@ -764,8 +889,8 @@ def main(argv=None):
             except Exception as ex2:
                 print("snapshot rollback failed:", ex2, file=sys.stderr)
         raise
-    print("catalog refreshed: featured=%d categories=%d verified=%d updatedAt=%s stale=%s pushed_at=%s" %
-          (len(catalog["featured"]), len(catalog["categories"]), verified_count,
+    print("catalog refreshed: featured=%d categories=%d groups=%d verified=%d updatedAt=%s stale=%s pushed_at=%s" %
+          (len(catalog["featured"]), len(catalog["categories"]), len(catalog["groups"]), verified_count,
            catalog["updatedAt"], catalog["stale"], catalog["pushed_at"]))
     return 0
 

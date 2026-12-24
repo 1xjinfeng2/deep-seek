@@ -300,6 +300,70 @@ window.__ModuleLoader__.load({
     // Discover categories: taxonomy + semantic rules injected at build time from
     // deploy-server/categories.json (single source shared with refresh.py).
     const CATEGORIES = CATEGORY_RULES.categories
+    // GROUPS / groupOf / groupOfSubcategory / subcategoryOf come from pure.js
+    // (derived from CATEGORY_RULES.groups), so they survive an old catalog without
+    // top-level `groups` by classifying locally with classifyByRules.
+    const DISCOVER_ALL = { key: 'all', zh: '全部插件', en: 'All plugins', subcategories: [] }
+
+    // Unique pool of every catalog-supplied plugin (featured + groups + categories).
+    function discoverCatalogPool(cat) {
+      const out = [], seen = new Set()
+      const add = p => {
+        if (!p || !p.name || seen.has(p.name)) return
+        seen.add(p.name); out.push(p)
+      }
+      if (cat && typeof cat === 'object') {
+        if (Array.isArray(cat.featured)) for (const p of cat.featured) add(p)
+        if (Array.isArray(cat.groups)) for (const g of cat.groups) if (g && Array.isArray(g.items)) for (const p of g.items) add(p)
+        if (Array.isArray(cat.categories)) for (const c of cat.categories) if (c && Array.isArray(c.items)) for (const p of c.items) add(p)
+      }
+      return out
+    }
+    // Seed for the clicked card: catalog.groups for a big group (plus any
+    // matching categories[].items), full catalog pool for `all`, cat.items for
+    // legacy small-category catalogs, and local grouping when groups are absent.
+    function discoverSeedFor(cat, active) {
+      if (!active) return []
+      if (!cat || typeof cat !== 'object') return []
+      if (active.key === 'all') return discoverCatalogPool(cat)
+      if (GROUPS.some(g => g.key === active.key)) {
+        const out = [], seen = new Set()
+        const add = p => { if (p && p.name && !seen.has(p.name)) { seen.add(p.name); out.push(p) } }
+        const grp = Array.isArray(cat.groups) ? cat.groups.find(g => g && g.key === active.key) : null
+        if (grp && Array.isArray(grp.items)) for (const p of grp.items) add(p)
+        for (const c of (Array.isArray(cat.categories) ? cat.categories : [])) {
+          if (c && Array.isArray(c.items) && active.subcategories.includes(c.key)) {
+            for (const p of c.items) add(p)
+          }
+        }
+        // Old server without groups: classify catalog items locally instead of
+        // showing an empty group.
+        if (!grp && !Array.isArray(cat.groups)) {
+          for (const p of discoverCatalogPool(cat)) if (groupOf(p) === active.key) add(p)
+        }
+        return out
+      }
+      // Legacy small-category card: use its own items.
+      return Array.isArray(active.items) ? active.items.slice() : []
+    }
+    function discoverGroupCounts(cat) {
+      const counts = {}
+      for (const g of GROUPS) counts[g.key] = 0
+      const pool = discoverCatalogPool(cat)
+      if (cat && Array.isArray(cat.groups) && cat.groups.length) {
+        for (const g of cat.groups) {
+          if (g && Object.prototype.hasOwnProperty.call(counts, g.key)) {
+            counts[g.key] = Array.isArray(g.items) ? g.items.length : counts[g.key]
+          }
+        }
+      } else {
+        for (const p of pool) {
+          const gk = groupOf(p)
+          counts[gk] = (counts[gk] || 0) + 1
+        }
+      }
+      return { counts, all: pool.length }
+    }
 
     const STR = {
       zh: {
@@ -310,8 +374,10 @@ window.__ModuleLoader__.load({
         hint: '默认直接读取 npm 公开源；配置插件市场服务器后优先使用，不可用时自动降级',
         homeTitle: '热门精选', homeSub: '从 npm 上筛选的 100 个高频 DSH 插件，按实时周下载量排序',
         hot: '热门', curated: '精选',
-        discoverTitle: '按用途发现插件', discoverSub: '选择一个分类，浏览该用途下的 DSH 插件',
+        discoverTitle: '按用途发现插件', discoverSub: '先选大分类，再按小分类浏览所有可搜索到的 DSH 插件',
         catCount: '个插件', pickCat: '选择一个分类开始浏览',
+        allPlugins: '全部插件', allPluginsSub: '浏览所有可搜索到的 DSH 插件',
+        subAll: '全部', subFilterLabel: '小分类',
         instTitle: '已安装插件', instSub: '当前 profile 安装的所有插件，可一键更新到兼容的最新版',
         updateAll: '一键更新', updating: '更新中…', confirmUpdate: '将逐个检查并更新所有可更新的已安装插件（等同于卸载重装，可能需重启 DSH）。确定继续？',
         noUpdate: '没有可更新的插件', updateDone: '更新完成', restartTip: '部分插件需重启 DSH 后生效',
@@ -405,8 +471,10 @@ window.__ModuleLoader__.load({
         hint: 'From the public npm registry by default; a configured market server is used first when available',
         homeTitle: 'Popular picks', homeSub: '100 high-traffic DSH plugins filtered from npm, sorted by live weekly downloads',
         hot: 'Popular', curated: 'Curated',
-        discoverTitle: 'Discover by purpose', discoverSub: 'Pick a category to browse DSH plugins for that purpose',
+        discoverTitle: 'Discover by purpose', discoverSub: 'Pick a big group, then narrow by small category across all discoverable DSH plugins',
         catCount: 'plugins', pickCat: 'Pick a category to start browsing',
+        allPlugins: 'All plugins', allPluginsSub: 'Browse every discoverable DSH plugin',
+        subAll: 'All', subFilterLabel: 'Subcategory',
         instTitle: 'Installed plugins', instSub: 'All plugins in the current profile; update compatible ones in one click',
         updateAll: 'Update all', updating: 'Updating…', confirmUpdate: 'This checks and updates every updatable installed plugin (equal to reinstall; some need a DSH restart). Continue?',
         noUpdate: 'Nothing to update', updateDone: 'Update complete', restartTip: 'Some updates need a DSH restart',
@@ -1425,8 +1493,9 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
     }
 
     // ---- shared: fetch a batch of npm objects for a text query ----
-    async function fetchNpm(text, size) {
-      const res = await fetch(`${SEARCH}?text=${encodeURIComponent(text)}&size=${size}`, { headers: { accept: 'application/json' } })
+    async function fetchNpm(text, size, from) {
+      const qs = `text=${encodeURIComponent(text)}&size=${size}` + (from ? `&from=${from}` : '')
+      const res = await fetch(`${SEARCH}?${qs}`, { headers: { accept: 'application/json' } })
       if (!res.ok) throw new Error('HTTP ' + res.status)
       const data = await res.json()
       return Array.isArray(data.objects) ? data.objects : []
@@ -1728,11 +1797,12 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       )
     }
 
-    // ---- Discover: category grid -> category results ----
+    // ---- Discover: big-group cards -> small-category nav + results ----
     function DiscoverView({ onDetail, onInstall, isInstalled, restoreState, onState }) {
       const t = STR[isEn() ? 'en' : 'zh']
       const init = restoreState && restoreState.view === 'discover' ? restoreState : null
-      const [active, setActive] = useState(init ? init.active : null)
+      const [active, setActive] = useState(init ? init.active || null : null)
+      const [sub, setSub] = useState(init ? init.sub || '' : '')
       const [items, setItems] = useState(init ? init.items : [])
       const [status, setStatus] = useState(init ? init.status : 'idle')
       const [err, setErr] = useState(init ? init.err : '')
@@ -1746,82 +1816,135 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
       const [, force] = useState(0)
       const reqRef = useRef(0)
       // Report current view state so entering detail can snapshot it and restore
-      // the exact category/keyword/page/filters on back (not just the first page).
+      // the exact big group / small category / keyword / page / filters on back.
       useEffect(() => {
-        if (onState) onState({ view: 'discover', active, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
-      }, [active, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
+        if (onState) onState({ view: 'discover', active, sub, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle })
+      }, [active, sub, items, status, err, q, useCat, sort, page, selectedPurposes, verifiedOnly, lifecycle])
       const cats = (catalogCache && catalogCache.categories && catalogCache.categories.length)
         ? catalogCache.categories : CATEGORIES
+      const groups = GROUPS.length ? GROUPS : (CATEGORY_RULES.groups || [])
 
-      async function run(query, cat) {
-        if (!query.trim() && !cat) return
+      async function run(query, target) {
+        if (!query.trim() && !target) return
         const id = ++reqRef.current
         const LS = typeof localStorage !== 'undefined' ? localStorage : null
-        const ck = 'discover:' + (cat ? cat.key : query)
+        const ck = 'discover:' + (target ? target.key : query)
         const cached = readCache(LS, ck, 30 * 60 * 1000)
         setErr(''); setPage(0)
         if (cached && cached.length) { setItems(decorateVerified(cached)); setStatus('done') } else setStatus('loading')
         try {
-          // Server-curated items first, but never cap: merge a full npm query so
-          // a category shows every DSH plugin we can find, not a fixed 30.
-          const seed = decorateVerified((cat && cat.items) ? cat.items.slice() : [])
-          const seen = new Set(seed.map(p => p.name))
+          // Server-curated seed for this big group (or every catalog item for
+          // `all`), never capped: merge the full multi-page npm scan so every
+          // searchable DSH plugin lands in Discover.
+          const seed = decorateVerified(discoverSeedFor(catalogCache, target))
+          const seen = new Set(seed.map(p => p && p.name))
           const list = seed
+          const isBig = target && groups.some(g => g.key === target.key)
+          const keepGroup = isBig && target.key !== 'all' ? target.key : ''
+          const keepSub = !isBig && target && target.key !== 'all' ? target.key : ''
+          const keep = p => {
+            if (keepGroup) return groupOf(p) === keepGroup
+            if (keepSub) return subcategoryOf(p) === keepSub
+            return true
+          }
           try {
-            const objs = await fetchNpm(query, 250)
-            if (id !== reqRef.current) return
-            for (const p of objs.map(mapObj)) {
-              if (!p.name || seen.has(p.name)) continue
-              if (!/dsh|deepseek/i.test(p.name)) continue  // DSH-ecosystem packages only
-              // Semantic single-category assignment shared with the server; never
-              // dump the whole npm result into whichever category was clicked.
-              if (cat && classifyByRules(p, CATEGORY_RULES) !== cat.key) continue
-              seen.add(p.name); list.push(p)
+            // 4 pages x 250 mirrors deploy-server/refresh.py's full npm scan.
+            for (let p = 0; p < 4; p++) {
+              const objs = await fetchNpm(query, 250, p * 250)
+              if (id !== reqRef.current) return
+              for (const o of objs) {
+                const item = mapObj(o)
+                if (!item.name || seen.has(item.name)) continue
+                if (!isDshRelated(item)) continue  // DSH-ecosystem packages only
+                if (!keep(item)) continue
+                seen.add(item.name); list.push(item)
+              }
+              if (objs.length < 250) break
             }
           } catch (_) { /* npm failed: still show the server-curated seed */ }
           // merge third-party indexes (best-effort; skip on failure)
           try {
             const extra = await loadExtraIndexes()
-            for (const p of extra) if (!seen.has(p.name)) { seen.add(p.name); list.push(p) }
+            for (const p of extra) {
+              if (!p.name || seen.has(p.name)) continue
+              if (!keep(p)) continue
+              seen.add(p.name); list.push(p)
+            }
           } catch (_) {}
           if (id !== reqRef.current) return
-          list.sort((a, b) => b.weekly - a.weekly)
+          list.sort((a, b) => (b.weekly || 0) - (a.weekly || 0))
           const decorated = decorateVerified(list)
           setItems(decorated); setStatus('done'); writeCache(LS, ck, decorated)
         } catch (ex) { if (id === reqRef.current) { setErr(String(ex?.message ?? ex)); setStatus(cached && cached.length ? 'done' : 'error') } }
       }
-      function pick(cat) {
-        setActive(cat); setQ('')
+      function pick(group) {
+        setActive(group); setSub(''); setQ('')
         setSelectedPurposes([]); setVerifiedOnly(false); setLifecycle('all')
         setPage(0)
-        setUseCat(!!(catalogCache && cat.items))
-        run(DSH_SEARCH, cat)
+        setUseCat(!!(catalogCache && (catalogCache.groups || group.items || catalogCache.featured)))
+        run(DSH_SEARCH, group)
       }
-      function back() { setActive(null); setItems([]); setStatus('idle'); setUseCat(false) }
+      function back() {
+        ++reqRef.current
+        setActive(null); setSub(''); setItems([]); setStatus('idle'); setUseCat(false)
+      }
       useEffect(() => {
         let alive = true
         loadCatalog().then(() => { if (alive) force(n => n + 1) })
         return () => { alive = false }
       }, [])
 
-      if (!active) return h('div', null,
-        h('h2', { className: 'dsmm-page-title' }, t.discoverTitle),
-        h('p', { className: 'dsmm-home-sub' }, t.discoverSub),
-        h('div', { className: 'dsmm-cat-grid' }, cats.map(c =>
-          h('div', { className: 'dsmm-cat-card', key: c.key, role: 'button', tabIndex: 0,
-            onClick: () => pick(c),
-            onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c) } } },
-            h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : c.zh),
-            h('div', { className: 'dsmm-cat-card-sub' },
-              (c.items && c.items.length ? `${c.items.length} ${t.catCount}` : (isEn() ? 'Browse all' : '点击查看全部 →')))))))
+      if (!active) {
+        const { counts, all } = discoverGroupCounts(catalogCache)
+        const topCards = groups.map(g => ({ ...g, count: counts[g.key] || 0 }))
+        topCards.push({ ...DISCOVER_ALL, count: all })
+        return h('div', null,
+          h('h2', { className: 'dsmm-page-title' }, t.discoverTitle),
+          h('p', { className: 'dsmm-home-sub' }, t.discoverSub),
+          h('div', { className: 'dsmm-cat-grid' }, topCards.map(c =>
+            h('div', { className: 'dsmm-cat-card', key: c.key, role: 'button', tabIndex: 0,
+              title: c.key === 'all' ? t.allPluginsSub : undefined,
+              onClick: () => pick(c),
+              onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c) } } },
+              h('div', { className: 'dsmm-cat-card-name' }, isEn() ? (c.en || c.zh) : (c.zh || c.key)),
+              h('div', { className: 'dsmm-cat-card-sub' },
+                catalogCache ? `${c.count} ${t.catCount}` : t.pickCat)))))
+      }
       const terms = q.trim().split(/\s+/).filter(Boolean)
-      const filtered = filterDiscover(items, { purposes: selectedPurposes, verifiedOnly, lifecycle, terms })
+      // Small-category pills filter the already-loaded items locally — no new
+      // network request — and compose with purpose/verified/lifecycle/keyword.
+      const subKeys = active.key === 'all'
+        ? Array.from(new Set(groups.flatMap(g => g.subcategories)))
+        : (Array.isArray(active.subcategories) ? active.subcategories : [])
+      const subCounts = {}
+      for (const p of items) {
+        const sk = subcategoryOf(p)
+        subCounts[sk] = (subCounts[sk] || 0) + 1
+      }
+      const subFiltered = sub ? items.filter(p => subcategoryOf(p) === sub) : items
+      const filtered = filterDiscover(subFiltered, { purposes: selectedPurposes, verifiedOnly, lifecycle, terms })
       const sorted = sortItems(filtered, sort)
       return h('div', null,
         h('div', { className: 'dsmm-result-bar dsmm-sticky-bar' },
           h('button', { className: 'dsmm-btn secondary', onClick: back }, '← ' + t.back),
-          h('h2', { className: 'dsmm-page-title', style: { margin: 0 } }, isEn() ? active.en : active.zh)),
-        h('form', { className: 'dsmm-bar', onSubmit: e => { e.preventDefault(); run(`${DSH_SEARCH} ${q || active.q}`) } },
+          h('h2', { className: 'dsmm-page-title', style: { margin: 0 } }, isEn() ? (active.en || active.zh) : active.zh)),
+        h('div', { className: 'dsmm-filter-row', role: 'group', 'aria-label': t.subFilterLabel },
+          h('span', { className: 'dsmm-filter-label' }, t.subFilterLabel + ':'),
+          h('button', { key: 'all', type: 'button',
+            className: 'dsmm-pill' + (!sub ? ' on' : ''),
+            'aria-pressed': !sub ? 'true' : 'false',
+            onClick: () => { setPage(0); setSub('') } },
+            `${t.subAll} (${items.length})`),
+          subKeys.map(sk => {
+            const sc = cats.find(c => c.key === sk)
+            const label = isEn() ? (sc ? (sc.en || sc.zh) : sk) : (sc ? (sc.zh || sc.en) : sk)
+            return h('button', { key: sk, type: 'button',
+              className: 'dsmm-pill' + (sub === sk ? ' on' : ''),
+              'aria-pressed': sub === sk ? 'true' : 'false',
+              onClick: () => { setPage(0); setSub(sk) } },
+              `${label} (${subCounts[sk] || 0})`)
+          })),
+        h('form', { className: 'dsmm-bar', onSubmit: e => { e.preventDefault(); setPage(0); run(DSH_SEARCH, active) } },
           h('input', { className: 'dsmm-input', value: q, placeholder: t.searchPh,
             onChange: e => { setQ(e.target.value); setPage(0) } }),
           h('button', { className: 'dsmm-btn', type: 'submit' }, t.search)),
@@ -2293,7 +2416,11 @@ button.dsmm-pill.on{background:var(--dsw-alias-brand-primary-alpha-12,rgba(79,14
         // Remember exactly where we came from so "back" restores it (not the home tab).
         // Include the scroll position: data restore alone puts the list back at row 1.
         try { scrollRef.current = document.querySelector('.dsmm-page-scroll')?.scrollTop || 0 } catch { scrollRef.current = 0 }
-        setDetailOrigin({ tab, searchStatus, items, q, searchVisible, viewState: viewStateRef.current })
+        // viewState includes Discover's active (big group / all) and sub
+        // (small category) plus page, so closeDetail restores the exact view.
+        const vs = viewStateRef.current
+        setDetailOrigin({ tab, searchStatus, items, q, searchVisible, viewState: vs,
+          active: vs && vs.active ? vs.active : null, sub: vs && vs.sub ? vs.sub : '' })
         setDetailLoading(true); setDetail(null)
         try { document.querySelector('.dsmm-page-scroll')?.scrollTo({ top: 0 }) } catch {}
         try {

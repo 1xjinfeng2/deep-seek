@@ -154,6 +154,57 @@ function purposeLabel(key, en) {
   return x ? (en ? x.en : x.zh) : ''
 }
 
+// Two-level taxonomy: big groups are derived from CATEGORY_RULES.groups (the
+// same categories.json injected into the server), so client and server can
+// never disagree about which small category belongs to which big group.
+const GROUPS = (typeof CATEGORY_RULES !== 'undefined' && CATEGORY_RULES && Array.isArray(CATEGORY_RULES.groups))
+  ? CATEGORY_RULES.groups.filter(g => g && typeof g.key === 'string' && g.key).map(g => ({
+      key: g.key, zh: g.zh, en: g.en,
+      subcategories: Array.isArray(g.subcategories) ? g.subcategories.slice() : [],
+      q: typeof g.q === 'string' ? g.q : '',
+    }))
+  : []
+const SUB_TO_GROUP = Object.fromEntries(GROUPS.flatMap(g => g.subcategories.map(s => [s, g.key])))
+// The group that owns `other` is the fallback for any unclassified plugin.
+const FALLBACK_GROUP = (() => {
+  const g = GROUPS.find(x => x.subcategories.includes('other')) || GROUPS[GROUPS.length - 1]
+  return g ? g.key : 'automation'
+})()
+function groupOfSubcategory(subKey) {
+  const k = typeof subKey === 'string' ? subKey.trim() : ''
+  if (k && SUB_TO_GROUP[k]) return SUB_TO_GROUP[k]
+  if (k && GROUPS.some(g => g.key === k)) return k
+  return FALLBACK_GROUP
+}
+// Resolve a plugin to its small-category key: explicit category (key or zh/en
+// label, including a big-group label) wins, otherwise semantic rules decide.
+// Unmatched plugins land in `other` so they are never dropped from Discover.
+function subcategoryOf(p, rules) {
+  const r = rules || (typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null)
+  if (!p || typeof p !== 'object' || !r || !Array.isArray(r.categories)) return 'other'
+  const raw = classifyByRules(p, r)
+  if (!raw) return 'other'
+  const byLabel = new Map()
+  for (const c of r.categories) {
+    if (!c || !c.key) continue
+    byLabel.set(c.key.toLowerCase(), c.key)
+    if (c.zh) byLabel.set(String(c.zh).toLowerCase(), c.key)
+    if (c.en) byLabel.set(String(c.en).toLowerCase(), c.key)
+  }
+  const lower = String(raw).toLowerCase()
+  if (byLabel.has(lower)) return byLabel.get(lower)
+  for (const g of GROUPS) {
+    if (String(g.zh || '').toLowerCase() === lower || String(g.en || '').toLowerCase() === lower) {
+      return g.subcategories[0] || 'other'
+    }
+  }
+  return 'other'
+}
+function groupOf(p) {
+  const rules = typeof CATEGORY_RULES !== 'undefined' ? CATEGORY_RULES : null
+  return groupOfSubcategory(subcategoryOf(p, rules))
+}
+
 // Verification provenance: verified is a directory/registry signal, never an
 // official DSH endorsement unless the data itself explicitly says so.
 // A string "verified" value is only a checkable source when it is an actual
@@ -446,7 +497,9 @@ export {
   numOr0, versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
-  compatScore, lifecycleOf, PURPOSES, CATEGORY_TO_PURPOSE, classifyByRules, purposesOf, primaryPurposeOf, purposeLabel,
+  compatScore, lifecycleOf, PURPOSES, CATEGORY_TO_PURPOSE, GROUPS, FALLBACK_GROUP,
+  classifyByRules, purposesOf, primaryPurposeOf, purposeLabel,
+  groupOfSubcategory, subcategoryOf, groupOf,
   verifiedSourceText, verifiedFlagOf, verifiedInfoOf, verifiedNamesFromItems,
   verifiedNamesOf, redactSensitive, searchParts, matchesTerms, filterDiscover,
 }

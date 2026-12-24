@@ -2,6 +2,12 @@
   "version": 1,
   "threshold": 5,
   "weights": { "strong": { "name": 10, "keywords": 6, "description": 4 }, "mid": { "name": 5, "keywords": 3, "description": 2 } },
+  "groups": [
+    { "key": "ai", "zh": "AI 与模型", "en": "AI & Models", "q": "model mcp skill", "subcategories": ["model", "mcp", "skill"] },
+    { "key": "workspace", "zh": "工作区与会话", "en": "Workspace & Sessions", "q": "context session git", "subcategories": ["context", "session", "git"] },
+    { "key": "experience", "zh": "界面与效率", "en": "UI & Productivity", "q": "ui productivity chart", "subcategories": ["ui", "productivity", "chart"] },
+    { "key": "automation", "zh": "自动化与浏览", "en": "Automation & Browser", "q": "browser automation", "subcategories": ["browser", "other"] }
+  ],
   "categories": [
     {
       "key": "model", "zh": "模型与 token", "en": "Models & tokens", "q": "model token",
@@ -52,6 +58,10 @@
       "key": "chart", "zh": "图表与可视化", "en": "Charts", "q": "chart visualize",
       "strong": ["chart", "可视化", "图表", "drawio", "antv", "mermaid", "graphviz", "echarts", "流程图", "思维导图", "plotly", "whiteboard", "白板", "ggplot"],
       "mid": ["visualize", "visualisation", "charting", "绘图", "画图", "图形"]
+    },
+    {
+      "key": "other", "zh": "其他插件", "en": "Other plugins", "q": "dsh-plugin",
+      "strong": [], "mid": []
     }
   ]
 }

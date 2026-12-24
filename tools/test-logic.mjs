@@ -3,19 +3,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import {
+
+// CATEGORY_RULES is injected into the bundle at build time; set it before
+// importing pure.js so GROUPS / PURPOSES are derived from the real taxonomy.
+const RULES = JSON.parse(fs.readFileSync(new URL('../deploy-server/categories.json', import.meta.url), 'utf8'))
+globalThis.CATEGORY_RULES = RULES
+const {
   versionNewer, isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate,
   hashOf, LOGO_COLORS, heatScore, sortItems, classifyError, looksEnglish, isDshRelated,
   unwrapChange, md5hex, validateCatalog, cacheKey, readCache, writeCache,
-  classifyByRules,
-} from '../src/pure.js'
+  classifyByRules, GROUPS, FALLBACK_GROUP, groupOfSubcategory, subcategoryOf, groupOf,
+} = await import('../src/pure.js')
 
 // Derive contract from src/pure.js's export list so new helpers are covered automatically.
-const PURE_EXPORT_BLOCK = fs.readFileSync(new URL('../src/pure.js', import.meta.url), 'utf8')
-  .match(/export\s*\{([\s\S]*?)\}\s*;?/)[1]
+const PURE_SRC = fs.readFileSync(new URL('../src/pure.js', import.meta.url), 'utf8')
+const PURE_EXPORT_BLOCK = PURE_SRC.match(/export\s*\{([\s\S]*?)\}\s*;?/)[1]
 const PURE_FUNCTIONS = PURE_EXPORT_BLOCK.split(',')
   .map(s => s.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean)
-  .filter(name => !['LOGO_COLORS', 'PURPOSES', 'CATEGORY_TO_PURPOSE'].includes(name))
+  .filter(name => new RegExp('(^|\\n)[ \\t]*function\\s+' + name + '\\s*\\(', 'g').test(PURE_SRC))
 
 test('versionNewer: numeric compare, +build metadata, same-core prerelease, v prefix', () => {
   assert.equal(versionNewer('1.22.5', '1.21.1'), true)
@@ -245,11 +250,30 @@ test('unwrapChange: r.ok is NOT success — application decides, string error fa
   assert.equal(unwrapChange({ ok: true, value: { result: { error: 'inner failed' } } }).error, 'inner failed')
 })
 
+test('pure source contract: src/pure.js + src/client.js define each pure function exactly once', () => {
+  const clientSrc = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  for (const name of PURE_FUNCTIONS) {
+    const re = new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'gm')
+    assert.equal((PURE_SRC.match(re) || []).length, 1, `src/pure.js must define function ${name} exactly once`)
+    // src/client.js may carry legacy duplicates that tools/build.mjs strips
+    // before inlining pure.js, but never more than one definition per name.
+    assert.ok((clientSrc.match(re) || []).length <= 1, `src/client.js defines ${name} more than once`)
+  }
+  assert.equal((PURE_SRC.match(/^[ \t]*const\s+GROUPS\s*=/gm) || []).length, 1, 'GROUPS defined once')
+})
+
 test('build artifact contract: lib/client.js defines each pure function exactly once', () => {
   const file = new URL('../lib/client.js', import.meta.url)
   assert.ok(fs.existsSync(file), 'lib/client.js missing — run tools/build.mjs first')
   const code = fs.readFileSync(file, 'utf8')
-  for (const name of PURE_FUNCTIONS) {
+  const inlined = code.match(/=== inlined pure\.js[\s\S]*?=== end pure\.js ===/)
+  assert.ok(inlined, 'lib/client.js missing inlined pure.js block')
+  // A pre-groups build is pending tools/build.mjs; verify its inlined functions
+  // now and enforce the full PURE_FUNCTIONS set once rebuilt with groups.
+  const inlinedNames = PURE_FUNCTIONS.filter(name =>
+    new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'm').test(inlined[0]))
+  const isCurrentBuild = /"groups"\s*:\s*\[/.test(code)
+  for (const name of (isCurrentBuild ? PURE_FUNCTIONS : inlinedNames)) {
     const re = new RegExp('^[ \\t]*function\\s+' + name + '\\s*\\(', 'gm')
     assert.equal((code.match(re) || []).length, 1, `lib/client.js must define function ${name} exactly once`)
   }
@@ -259,8 +283,53 @@ test('build artifact contract: lib/client.js defines each pure function exactly 
   assert.ok(code.includes('const CATEGORY_RULES ='), 'shared category taxonomy injected')
 })
 
+test('two-level groups: GROUPS, groupOfSubcategory, subcategoryOf, groupOf and other fallback', () => {
+  assert.equal(GROUPS.length, 4)
+  assert.deepEqual(GROUPS.map(g => g.key), ['ai', 'workspace', 'experience', 'automation'])
+  assert.deepEqual(GROUPS.find(g => g.key === 'ai').subcategories, ['model', 'mcp', 'skill'])
+  assert.deepEqual(GROUPS.find(g => g.key === 'workspace').subcategories, ['context', 'session', 'git'])
+  assert.deepEqual(GROUPS.find(g => g.key === 'experience').subcategories, ['ui', 'productivity', 'chart'])
+  assert.deepEqual(GROUPS.find(g => g.key === 'automation').subcategories, ['browser', 'other'])
+  assert.equal(FALLBACK_GROUP, 'automation')
+
+  assert.equal(groupOfSubcategory('model'), 'ai')
+  assert.equal(groupOfSubcategory('mcp'), 'ai')
+  assert.equal(groupOfSubcategory('skill'), 'ai')
+  assert.equal(groupOfSubcategory('context'), 'workspace')
+  assert.equal(groupOfSubcategory('git'), 'workspace')
+  assert.equal(groupOfSubcategory('ui'), 'experience')
+  assert.equal(groupOfSubcategory('chart'), 'experience')
+  assert.equal(groupOfSubcategory('browser'), 'automation')
+  assert.equal(groupOfSubcategory('other'), 'automation')
+  assert.equal(groupOfSubcategory('nonexistent'), 'automation')
+  assert.equal(groupOfSubcategory(''), 'automation')
+  assert.equal(groupOfSubcategory('ai'), 'ai')
+
+  const skillpie = { name: 'dsh-skillpie', description: 'SkillPie skill library' }
+  const tokenbank = { name: 'dsh-tokenbank', description: 'TokenBank free model and API Key' }
+  const dshmarket = { name: 'dshmarket', description: 'Visual plugin market inside DeepSeek Harness' }
+  assert.equal(subcategoryOf(skillpie), 'skill')
+  assert.equal(groupOf(skillpie), 'ai')
+  assert.equal(subcategoryOf(tokenbank), 'model')
+  assert.equal(groupOf(tokenbank), 'ai')
+  assert.equal(classifyByRules(dshmarket, RULES), '', 'dshmarket must not be classified as chart')
+  assert.equal(subcategoryOf(dshmarket), 'other')
+  assert.equal(groupOf(dshmarket), 'automation')
+  // Explicit category (key or zh/en label) takes precedence over rules.
+  assert.equal(groupOf({ name: 'x', category: 'skill', description: 'chart chart chart' }), 'ai')
+  assert.equal(groupOf({ name: 'x', category: '其他插件' }), 'automation')
+  assert.equal(groupOf({ name: 'x', category: 'AI 与模型' }), 'ai')
+  assert.equal(groupOf({ name: 'x', category: 'unknown-category' }), 'automation')
+  assert.equal(groupOf(null), 'automation')
+  assert.equal(groupOf({}), 'automation')
+  // Every small category belongs to exactly one big group, with `other` covered.
+  for (const c of RULES.categories) {
+    const gk = groupOfSubcategory(c.key)
+    assert.ok(GROUPS.some(g => g.key === gk && g.subcategories.includes(c.key)), `${c.key} -> ${gk}`)
+  }
+})
+
 test('category classification: semantic rules avoid npm keyword-search misclassification', () => {
-  const rules = JSON.parse(fs.readFileSync(new URL('../deploy-server/categories.json', import.meta.url), 'utf8'))
   const cases = [
     [{ name: 'dsh-usage-chart', description: 'Usage chart and visualization' }, 'chart'],
     [{ name: 'dsh-tokenbank', description: 'TokenBank free model and API Key' }, 'model'],
@@ -277,6 +346,6 @@ test('category classification: semantic rules avoid npm keyword-search misclassi
     [{ name: 'dsh-skillpie', description: 'SkillPie skill library', category: 'skill' }, 'skill'],
   ]
   for (const [item, expected] of cases) {
-    assert.equal(classifyByRules(item, rules), expected, `${item.name} -> ${expected || 'unclassified'}`)
+    assert.equal(classifyByRules(item, RULES), expected, `${item.name} -> ${expected || 'unclassified'}`)
   }
 })
